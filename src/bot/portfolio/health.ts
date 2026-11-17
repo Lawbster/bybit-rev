@@ -27,7 +27,7 @@ export function portfolioHealth(root: string, now: number): {
     const highRollover = h.error === 'high_minute_rollover' && h.mainContext?.high?.transport === 'minute_rollover'
       && h.mainContext.high.lastError === null && d?.transport === 'ready';
     const timingOnly = h.degradation?.kind === 'feed_delay' && d?.fault === null && !h.recovery
-      && (highRollover || ['bootstrapping', 'refresh_delayed', 'window_rollover'].includes(d?.transport)
+      && (highRollover || ['bootstrapping', 'refresh_delayed', 'window_rollover', 'candle_settling'].includes(d?.transport)
         && h.error === d.transport);
     const evidence = { tickMs: h.tickMs ?? null, snapshotAgeMs: d?.snapshotAgeMs ?? null,
       snapshotAt: d?.snapshotAt ?? null, windowAt: d?.windowAt ?? null, requiredWindowAt: d?.requiredWindowAt ?? null,

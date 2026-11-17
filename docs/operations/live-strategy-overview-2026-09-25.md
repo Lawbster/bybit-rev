@@ -236,7 +236,16 @@ When live rules change, keep this history labelled with its original rules until
 
 ### What Discord tells you
 
-**November 12 slow-loop fix — local, not deployed:** slow reads no longer
+**November 17 candle conflict — local fix, not deployed:** the same closed minute
+arrived twice with different prices/volume, two seconds apart. The feed froze,
+so the critical alert was genuine. The fix waits five seconds after candle close
+before publishing a compatible updated version. Later/inconsistent changes still
+block trading; the brief settling wait does not create per-minute Discord spam.
+Saved-data catch-up reaches Nov17 20:00 UTC with no gap. Entries remain paused in
+the latest synced snapshot; no live deployment is inferred. Strategy rules and
+sizing are unchanged. [Incident and deployment checks](portfolio-live.md#november-17-confirmed-candle-conflict--local-fix-not-deployed).
+
+**November 12 slow-loop fix — operator confirmed deployed:** slow reads no longer
 immediately expire their own maintenance-reuse window. Brackets read in
 parallel; account reads keep identity and before/after position checks with
 fewer sequential waits. Every trade still needs fresh evidence within the
@@ -244,7 +253,8 @@ unchanged five-second limit. Status adds account-request count and headroom;
 health adds endpoint/page timings. Rejected public-candle requests back off
 without sleeping the trading loop. Strategy, sizing and Discord thresholds are
 unchanged. The two-bracket simulation is 3.68s, or 7.36s with doubled request
-delay—not a live speed guarantee. [Details and remaining outage risk](portfolio-live.md#november-12-slow-loop-correction--local-not-deployed).
+delay—not a live speed guarantee. The operator confirmed recovery; subsequent
+synced loops are about three seconds. [Details and remaining outage risk](portfolio-live.md#november-12-slow-loop-correction--operator-confirmed-deployed).
 
 **November 11 operational patch — local, not deployed:** unchanged trend checks
 no longer rewrite the entire trading ledger. Failures now leave redacted,

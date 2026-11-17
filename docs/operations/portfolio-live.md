@@ -1,6 +1,85 @@
 # Shared HYPE portfolio: cutover runbook
 
-## November 12 slow-loop correction — local, not deployed
+## November 17 confirmed-candle conflict — local fix, not deployed
+
+**What happened:** the collector journal contains two different confirmed versions
+of the **03:23 UTC** minute. The first was received at 03:24:00.287 (close 69.230,
+volume 624.74); the second at 03:24:02.286 (close/low 69.216, volume 708.17).
+The collector requires `confirm === true`; the raw WebSocket envelopes were not
+retained, so this establishes a recorded confirmed update, not its upstream cause.
+The immutable portfolio feed rejected it at **03:24:02.599**, then stayed faulted.
+Discord's incident began at 03:25:14 and remained active. Restarting the old code
+would reread the same conflicting journal rows and fail again.
+
+**Impact/evidence:** the November 17 ~20:02 synced health still has entries off,
+all owners flat, no pending mutations/exits/recovery, and a 3.1s loop. Its feed is
+stuck through 03:24 UTC. This is a real input failure, not the earlier slow-loop
+incident or evidence that Ubuntu needs a reboot to restore candle processing.
+The snapshot is not a current exchange check. Missed trades/PnL were not replayed.
+
+**Local correction:** stage WebSocket-confirmed minutes until **five seconds after
+their close**, before publishing them to the strategy feed. Within that window,
+accept only later receipts with the same open, non-shrinking high/low range and
+non-decreasing volume/turnover. Identical deliveries remain idempotent. An
+inconsistent update or any change after publication still fails closed. There
+is no last-row-wins rewrite, REST substitution, deleted journal row or edited
+trading ledger. Both the source settlement deadline and actual consumer
+observation bound availability; restart does not backdate decisions or replay
+missed entry windows. The small delay applies to minute-feed-dependent decisions;
+strategy thresholds, sizing, exchange freshness and independent exits are unchanged.
+
+Catch-up carries unsettled rows across bounded reads; it does not seal a first
+version while its revision sits in the next file chunk/pass. Late repairs retain
+their own observed clocks. Health exposes `feed.loader.settlement` (pending,
+release time, revision count and latest changed fields). Fatal conflicts now retain
+their minute/field details rather than becoming a generic `feed not ready` error.
+
+**Alerts:** the exact pending current minute within the five-second window is
+`candle_settling`, a short feed wait, never trading permission. Existing feed-delay
+alert thresholds apply; it does not generate a new per-candle Discord alert.
+After the deadline, a missing minute is a fault again. Older gaps, source conflicts,
+worker failures and unrelated account/input faults are not exempted.
+
+**Verified locally:** 23 feed cases, 10 feed-health groups, 12 remaining-source
+cases, 18 lifecycle cases and both typechecks pass. The existing pinned bootstrap
+plus synced journals catch up in eight bounded passes through **20:00 UTC**, the
+end of the saved journal: **55,149 new minutes**, one compatible revision, no gap,
+all OHLCVT fields independently compared. No exchange calls or economic replay.
+Evidence: `backtests/portfolio-candle-settlement/44abe4aa1055812d/verification.json`.
+Verified SHA-256 snapshot (with `complete.json`):
+`X:\VenzenData\backups\snapshots\reverse-copy\2026-11-17T201826Z-3a0abad3`.
+Reusable check: build, then run `scripts/portfolio-candle-settlement-audit.cjs`
+through the storage wrapper. Source journals and the seed are unchanged.
+
+**Deployment, only after approval:** keep `portfolio-pause`; preserve VPS-local
+config/state. Build before restarting **only** `hype-portfolio-live` with its
+120-second PM2 kill timeout, then `hype-health-watchdog` for the new timing label.
+Do not start retired owners or clear locks blindly. Require a fresh new-process
+health snapshot, current candle prefix, no gap/error, matching positions and no
+pending/recovery before removing the pause. A verified resting TP is not a pending
+mutation. The collector needs no restart for this change. A separate Ubuntu
+maintenance window may apply package updates/reboot after trading ownership is
+safely stopped; the OS update does not repair this journal conflict.
+
+**Requested reboot-first rollout (November 17, not yet confirmed):** verify a
+fresh paused/flat account snapshot and zero pending work first. Confirm the
+portfolio's configured PM2 kill timeout is at least 120 seconds and retired
+owners remain stopped. Stop the portfolio gracefully, require both owner locks
+to disappear, then save that deliberately stopped process list before reboot.
+After reconnecting, leave the old owner stopped while pulling/building the fix;
+preserve armed local configs and all pause/state files. Start the patched owner
+paused, restart the watchdog, and verify new-process health before resuming.
+Finally save the intended running process list. Do not clear locks automatically
+or combine this rollout with an Ubuntu release upgrade. A failed guard means
+stop at that stage and inspect, not continue into the next paste.
+
+## November 12 slow-loop correction — operator confirmed deployed
+
+The operator confirmed healthy/live after recovery on November 12. The initial
+restart had left locks from a dead process and caused repeated startup failures;
+the operator verified that PID absent, quarantined only those two locks, and
+restarted with a **120-second PM2 kill timeout**. Do not treat stale-lock removal
+as a normal deployment step. November 17 synced timings remain about three seconds.
 
 **Problem:** Claude's dated log audit reports 9–10 full refreshes per unchanged
 pass with two brackets, producing roughly 40–60 second loops. A refresh taking

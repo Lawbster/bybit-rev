@@ -73,6 +73,25 @@ async function main() {
     assert.equal(w.latest(windowAt + 60000).reason, 'window_rollover');
     Object.assign(w, { value: snapshot(now + 1) }); assert.equal(w.latest(now).ready, false);
   });
+  await test('five-second settlement is a bounded wait, not an exemption for gaps or other faults', () => {
+    const at = windowAt + 3000, v = snapshot(at);
+    v.health.through = windowAt - 60000; v.health.gapAt = v.health.through;
+    v.loader.settlement = { graceMs: 5000, pending: 1, error: null, nextMinute: windowAt - 60000,
+      releaseAt: windowAt + 5000, revisions: 0, lastRevision: null };
+    const d = describeFeed(v, null, false, at, at);
+    assert.equal(d.transport, 'candle_settling'); assert.equal(d.fault, null);
+    assert.equal(classifyPortfolioIssue({ ...base(), feed: d, missingMain: ['indicators'] }).kind, 'feed_delay');
+    const w = Object.create(PortfolioFeedWorker.prototype);
+    Object.assign(w, { value: v, failed: null, stopped: false, receivedAt: at });
+    assert.equal(w.latest(at).ready, false, 'settlement must not enable trading');
+    assert.equal(describeFeed(v, null, false, at, windowAt + 5000).fault, 'minute_feed_gap');
+    v.health.error = 'conflicting finalized candle';
+    assert.equal(describeFeed(v, null, false, at, at).fault, 'conflicting finalized candle');
+    v.health.error = null; v.loader.error = 'journal_read_failed';
+    assert.equal(describeFeed(v, null, false, at, at).fault, 'journal_read_failed');
+    v.loader.error = null; v.health.through -= 60000; v.health.gapAt = v.health.through;
+    assert.equal(describeFeed(v, null, false, at, at).fault, 'minute_feed_gap');
+  });
   await test('timing does not mask retained candle/loader/policy faults', () => {
     for (const fault of ['candle', 'loader', 'policy', 'gap']) {
       const v = snapshot(now - 10000);

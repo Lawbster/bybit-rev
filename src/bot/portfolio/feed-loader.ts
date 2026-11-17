@@ -8,6 +8,7 @@ import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { PortfolioCandleFeed, collectorMinute, FEED_VERSION, FEED_LIMITS } from './candle-feed';
 import { PortfolioSourceCache } from './source-cache';
+import { CandleSettlement } from './candle-settlement';
 import { STRUCTURAL_SEED } from './structural-signals';
 import { MINUTE as M, epoch } from './contract';
 import { reportDiagnostic, sanitizeDiagnosticValue, type RuntimeDiagnostic } from '../../runtime-diagnostics';
@@ -57,21 +58,24 @@ export class PortfolioFeedReader {
   private skippedRows = 0;
   private reads = 0;
   private bytesRead = 0;
+  private readonly settlement: CandleSettlement;
   readonly cache: PortfolioSourceCache;
   constructor(readonly feed: PortfolioCandleFeed, private readonly dataDir: string, private readonly clock = Date.now,
     private readonly diagnostic?: RuntimeDiagnostic) {
     this.cache = new PortfolioSourceCache(feed);
+    this.settlement = new CandleSettlement(feed);
     // Fixed bootstrap overlap, not a rolling tail that can forget the bridge.
     this.since = Math.max(STRUCTURAL_SEED, feed.nextTs - 60 * M);
   }
-  private async readJournal(file: string): Promise<void> {
+  private async readJournal(file: string, settle = false): Promise<boolean> {
     let stat: fs.Stats;
     try { stat = await fs.promises.stat(file); }
-    catch (e: any) { if (e.code === 'ENOENT') { this.journals.delete(file); return; } throw e; }
+    catch (e: any) { if (e.code === 'ENOENT') { this.journals.delete(file); return false; } throw e; }
     const previous = this.journals.get(file);
     const unchanged = previous && previous.dev === stat.dev && previous.ino === stat.ino
       && previous.size === stat.size && previous.mtimeMs === stat.mtimeMs;
-    if (unchanged && (previous.offset === stat.size || (previous.retryAt !== undefined && this.clock() < previous.retryAt))) return;
+    if (unchanged && (previous.offset === stat.size || (previous.retryAt !== undefined && this.clock() < previous.retryAt)))
+      return previous.offset === stat.size;
     const handle = await fs.promises.open(file, 'r');
     try {
       stat = await handle.stat(); // Pin identity/size to the opened descriptor, not a rotating path.
@@ -80,7 +84,7 @@ export class PortfolioFeedReader {
       const cursor: JournalCursor = { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs,
         offset: append ? previous.offset : 0 };
       this.journals.set(file, cursor);
-      if (cursor.offset === stat.size) return;
+      if (cursor.offset === stat.size) return true;
       this.reads++;
       // Scan history once in bounded passes. Subsequent refreshes start at the
       // last completed record. No full-file buffers or venue backfill requests.
@@ -106,9 +110,10 @@ export class PortfolioFeedReader {
               // A valid future-dated publication is not evidence yet. Leave its
               // cursor unconsumed so it can be retried even without another append.
               if (Number.isSafeInteger(row.availableAt) && row.availableAt > observedAt
-                && collectorMinute(row, row.availableAt)) { cursor.retryAt = row.availableAt; return; }
+                && collectorMinute(row, row.availableAt)) { cursor.retryAt = row.availableAt; return false; }
               const value = collectorMinute(row, observedAt);
               if (!value) this.skippedRows++;
+              else if (settle && row.source === 'websocket_confirmed') this.settlement.accept(value, observedAt);
               else this.feed.ingest(value.candle, value.receiptAt, observedAt);
             }
           }
@@ -121,6 +126,8 @@ export class PortfolioFeedReader {
       // Unterminated bytes never advance the cursor. Retry only when the file
       // changes; a pass budget boundary, unlike EOF, must continue next refresh.
       if (position === stat.size && remainder.length) cursor.retryAt = Infinity;
+      const after = await handle.stat();
+      return cursor.offset === stat.size && after.size === stat.size && after.mtimeMs === stat.mtimeMs;
     } finally { await handle.close(); }
   }
   /** Single-flight incremental reads. Unchanged files are only stat'ed. A repair
@@ -132,9 +139,9 @@ export class PortfolioFeedReader {
     if (now < this.nextReadAt) return Promise.resolve();
     const work = async () => {
       try {
-        for (const file of [path.join(this.dataDir, 'HYPEUSDT_1m.jsonl'), path.join(this.dataDir, 'candle-repairs', 'HYPEUSDT_1m.jsonl')]) {
-          await this.readJournal(file);
-        }
+        const caughtUp = await this.readJournal(path.join(this.dataDir, 'HYPEUSDT_1m.jsonl'), true);
+        if (caughtUp) this.settlement.flush(this.clock(), this.clock());
+        await this.readJournal(path.join(this.dataDir, 'candle-repairs', 'HYPEUSDT_1m.jsonl'));
         this.error = null;
       } catch (e) {
         reportDiagnostic(this.diagnostic, 'journal_refresh', e);
@@ -150,6 +157,6 @@ export class PortfolioFeedReader {
     }
     return { ...value, loader: { error: this.error, reads: this.reads, bytesRead: this.bytesRead,
       unreadBytes: [...this.journals.values()].reduce((n, c) => n + c.size - c.offset, 0),
-      skippedRows: this.skippedRows, pending: !!this.pending } };
+      skippedRows: this.skippedRows, pending: !!this.pending, settlement: this.settlement.diagnostics() } };
   }
 }

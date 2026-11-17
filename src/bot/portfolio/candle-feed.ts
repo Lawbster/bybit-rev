@@ -69,7 +69,8 @@ export class PortfolioCandleFeed {
    * Replay/bootstrap provenance is separate. Duplicate delivery is idempotent;
    * conflicting finalized OHLCV poisons the cache instead of revising history. */
   ingest(c: Candle, receiptAt: number, observedAt: number): void {
-    if (this.bootAt === null || this.fault) throw new Error('feed not ready');
+    if (this.fault) throw new Error(this.fault);
+    if (this.bootAt === null) throw new Error('feed not ready');
     try {
       epoch(receiptAt); epoch(observedAt);
       if (observedAt < this.observedAt) throw new Error('consumer clock reversed');
@@ -80,11 +81,12 @@ export class PortfolioCandleFeed {
       this.observedAt = observedAt;
       if (c.timestamp < this.nextTs) {
         const old = this.minute((c.timestamp - STRUCTURAL_SEED) / M);
-        if (KEYS.some(k => old[k] !== c[k])) throw new Error('conflicting finalized candle');
+        const changed = KEYS.filter(k => old[k] !== c[k]);
+        if (changed.length) throw new Error(`conflicting finalized candle: minute=${c.timestamp} fields=${changed.join(',')}`);
         return;
       }
       const old = this.pending.get(c.timestamp);
-      if (old && KEYS.some(k => old.candle[k] !== c[k])) throw new Error('conflicting pending candle');
+      if (old && KEYS.some(k => old.candle[k] !== c[k])) throw new Error(`conflicting pending candle: minute=${c.timestamp}`);
       if (!old) {
         if (this.pending.size >= FEED_LIMITS.pending) throw new Error('gap buffer capacity exceeded; rehydrate required');
         this.pending.set(c.timestamp, { candle: { ...c }, availableAt: observedAt, publishedAt: receiptAt });
