@@ -1,0 +1,6 @@
+{
+  "parent": "VC02", "scope": "implementation detail frozen before computing any cross-venue quote differences",
+  "diagnosticGrid": "Each whole UTC hour in the common archive, both buy and sell $8,666.67, $13,333.33, $20k and $60k at the Bybit midpoint-equivalent HYPE quantity (not new trades).",
+  "eventFamilies": ["actual submitted orders (primary)", "exchange children grouped by owner, side and event time (diagnostic)", "archived phase-zero modeled market/forced execution times (not actual submit times)", "hourly symmetric liquidity diagnostic (not portfolio PnL)"],
+  "quality": "Strictly earlier sample/receipt and venue clocks; <=2s age for perps. No stale backfill. Raw archive decoded from snapshot forward; invalidate after disconnects, decode errors or missing early snapshots; require positive uncrossed levels. Historical cross-venue differences shown at stablecoin parity explicitly, plus local-midpoint spread/impact isolating venue depth. Forward cross-currency comparisons use USDCUSDT quotes where fresh; keep parity diagnostics separate."
+}

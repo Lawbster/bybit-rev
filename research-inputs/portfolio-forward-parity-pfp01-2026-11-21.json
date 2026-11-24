@@ -1,0 +1,6 @@
+{
+  "id":"PFP01","frozen":"2026-11-21 before new replay outcomes","start":"2026-01-01T00:00:00Z","oldEnd":"2026-10-23T19:27:00Z","end":"2026-11-21T21:43:00Z",
+  "policy":"Constant currently selected AA02 boost_R5_L2_2, resting-touch, fresh $19047.16 Jan 1; not a recreation of changing deposits, starting states, availability, pauses or deployed versions. No optimization. Reproduce the entire archived prefix, then extend through the latest complete locally witnessed minute; marks/fees/funding and admissions remain on the canonical engines.",
+  "data":"Preserve sealed PAL01 history. Extend canonical price/features; publishing time for aux from collector, reject late/premature/unverifiable inputs. Distinguish modelled prices, published signals, live receipts and service history. Fund at witnessed settlement rate with hourly mark open as in PH01; any missing settlement evidence explicitly provisional, never a silent zero. Keep all earlier artifacts unchanged.",
+  "comparisons":"October and November-to-cutoff market-marked replay; live executions net actual fees by month, realized vs marked and funding separate; pair raw signal IDs and both actual loss cycles to range of replay activity and surviving winners. Operational interruption or unexplained divergence is not proof of a missed tradable setup. No strategy or live changes."
+}

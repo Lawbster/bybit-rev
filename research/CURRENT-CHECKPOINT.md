@@ -5,6 +5,8 @@ authoritative. This is not live health or permission to trade.
 
 ## Current status
 
+**Nov 24 — HL feasibility and actual-size quotes (VC02).** [Findings](astra-2-hyperliquid-venue-feasibility-vc02-2026-11-24.md) · [optional VPS public probe](astra-2-vc02-public-probe-runbook-2026-11-24.md). Unchanged sizes: pooled margin fits both periods; fixed direction-separated capital needs $21,527 / $15,077. Both intents of one real round trip priced; no evidence on crisis exits or private HL fills. No migration or VPS action. Snapshot `X:\VenzenData\backups\snapshots\reverse-copy\2026-11-24T210601Z-0ea6c467`.
+
 - **SF08 LAWBSTER implementation (2026-09-21):** [operating guide](../docs/operations/sf08-live.md).
   Built locally, both flags false; no deployment/arming or exchange calls.
   Account-named `BYBIT_API_KEY_LAWBSTER` / `BYBIT_API_SECRET_LAWBSTER`, pinned
