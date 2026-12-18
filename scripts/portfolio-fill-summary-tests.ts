@@ -1,6 +1,6 @@
 import assert from 'assert/strict';
 import { emptyLedger, reserveGroup, prepareOpen, prepareClose, applyExecution, finishOrder } from '../src/bot/portfolio/ledger';
-import { portfolioFillSummaries, portfolioFillFields } from '../src/bot/portfolio/fill-summary';
+import { portfolioFillSummaries, portfolioFillFields, portfolioFillTitle } from '../src/bot/portfolio/fill-summary';
 const at = Date.UTC(2026, 9, 13);
 function example(side: 1 | -1, closePrices: number[]) {
   const s = emptyLedger('123'), source = side === 1 ? 'CRSI' : 'R5';
@@ -32,4 +32,21 @@ assert.equal(portfolioFillSummaries(example(-1, [90, 90]))[1].net, 18);
 assert.equal(portfolioFillSummaries(example(-1, [110, 110]))[1].net, -22);
 const corrupt = example(1, [110]); corrupt.realizedBeforeFunding += 1;
 assert.throws(() => portfolioFillSummaries(corrupt), /accounting mismatch/);
-console.log('portfolio fill summaries: long/short, partial fees, grouped fills, immutable state and mismatch rejection passed');
+// A ladder entry reports which rung it opened; setup fills and exits are unchanged.
+assert.equal(portfolioFillTitle(rows[0]), 'open: signal'); assert.equal(portfolioFillTitle(rows[1]), 'close: target');
+assert(!portfolioFillFields(rows[0]).some(f => f.name === 'Ladder rung'));
+const ladder = emptyLedger('123');
+for (const [level, link] of ['rung1', 'rung2', 'rung3'].entries()) {
+  const time = at + level * 60000, notional = 800 * 1.35 ** level;
+  const r = { id: link, owner: 'main' as const, source: 'main' as const, side: 1 as const, mainLevel: level,
+    requestedNotional: notional, decisionPrice: 100, decisionAt: time, eligibleAt: time, expiresAt: time + 60000 };
+  ladder.reservations[link] = r; prepareOpen(ladder, r, notional / 100, link, time);
+  applyExecution(ladder, { id: link, link, orderId: `venue${level}`, at: time, side: 'Buy', positionIdx: 1, qty: notional / 100, price: 100, fee: .1 }, time);
+  finishOrder(ladder, link, 'Filled', notional / 100, time);
+}
+const rungs = portfolioFillSummaries(ladder);
+assert.deepEqual(rungs.map(r => r.rung), [1, 2, 3]);
+assert.deepEqual(rungs.map(portfolioFillTitle), ['open: rung 1/11', 'open: rung 2/11', 'open: rung 3/11']);
+assert.deepEqual(portfolioFillFields(rungs[2]).find(f => f.name === 'Ladder rung'), { name: 'Ladder rung', value: '3/11' });
+assert(portfolioFillFields(rungs[2]).some(f => f.name === 'Filled HYPE'), 'position size is still reported');
+console.log('portfolio fill summaries: long/short, partial fees, grouped fills, ladder rung, immutable state and mismatch rejection passed');

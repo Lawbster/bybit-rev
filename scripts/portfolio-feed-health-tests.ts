@@ -5,7 +5,7 @@ import path from 'path';
 import os from 'os';
 import { describeFeed, classifyPortfolioIssue, PortfolioIssueTracker } from '../src/bot/portfolio/feed-health';
 import { PortfolioFeedPump } from '../src/bot/portfolio/feed-pump';
-import { portfolioHealth } from '../src/bot/portfolio/health';
+import { portfolioHealth, portfolioPendingRows } from '../src/bot/portfolio/health';
 import { PortfolioFeedWorker } from '../src/bot/portfolio/feed-worker';
 import { Aggressive10Context } from '../src/bot/aggressive10-context';
 import { emptyOperationalWatchdogState, advanceOperationalIncidentState,
@@ -218,6 +218,56 @@ async function main() {
       fs.writeFileSync(path.join(dir, c.healthFile), '{');
       assert(portfolioHealth(dir, at).clearBlockedKeys.has('portfolio_main_add_expired'), 'unreadable health never clears it');
       delete h.performance; assert.equal(read().observations.length, 0); // existing schema unaffected
+    } finally {
+      assert(path.resolve(dir).startsWith(path.resolve(os.tmpdir()) + path.sep + 'portfolio-feed-health-'));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  await test('unreadable health is never announced as recovery; a TP being cancelled is pending, not resting', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portfolio-feed-health-'));
+    try {
+      const c = { ...JSON.parse(fs.readFileSync('portfolio-live-config.json', 'utf8')), enabled: true, mode: 'live', entryEnabled: true };
+      fs.mkdirSync(path.join(dir, 'data')); fs.writeFileSync(path.join(dir, 'portfolio-live-config.json'), JSON.stringify(c));
+      const order = (o: Record<string, unknown>) => ({ owner: 'main', reason: 'TP', terminal: false,
+        command: { protection: { kind: 'maker_tp' } }, ...o });
+      const rows = portfolioPendingRows({ orders: {
+        a: order({ link: 'a', at: now - 7200000, restingConfirmedAt: now - 7190000 }),
+        b: order({ link: 'b', at: now - 7200000, restingConfirmedAt: now - 7190000, cancelRequestedAt: now - 90000 }),
+        c: order({ link: 'c', at: now - 1000 }),
+        d: order({ link: 'd', at: now - 7200000, terminal: true }) } } as never);
+      assert.deepEqual(rows.map(r => [r.link, r.resting, r.at]),
+        [['a', true, now - 7200000], ['b', false, now - 90000], ['c', false, now - 1000]]);
+      const h: any = { writtenAt: now, uid: c.expectedAccountUid, policy: c.policy, enabled: true, mode: c.mode,
+        configuredEntryEnabled: true, pending: [rows[0]], recovery: null, status: 'healthy', error: null, tickMs: 5000 };
+      let at = now, readable = true;
+      const read = () => {
+        h.writtenAt = at; fs.writeFileSync(path.join(dir, c.healthFile), readable ? JSON.stringify(h) : '{');
+        return portfolioHealth(dir, at);
+      };
+      assert.equal(read().observations.length, 0, 'verified resting protection is not a pending order');
+      h.pending = [rows[2]]; assert.equal(read().observations.length, 0, 'a TP placed a second ago is not overdue');
+      // A cancellation requested 90s ago and still unresolved, plus a recovery fault.
+      h.pending = [rows[1]]; h.recovery = 'ownership_unknown';
+      const state = emptyOperationalWatchdogState(at);
+      const poll = () => {
+        const p = read(), result = advanceOperationalIncidentState({ now: at, state, ...p });
+        for (const n of result.notifications) markOperationalNotificationDelivered(state, n, at);
+        at += 30000; return result.notifications.map(n => `${n.key}:${n.lifecycle}`);
+      };
+      assert.deepEqual(poll().sort(), ['portfolio_degraded:active', 'portfolio_order_pending:active']);
+      readable = false;
+      assert.deepEqual([...poll(), ...poll(), ...poll()], ['portfolio_health_unreadable:active']);
+      assert(state.incidents.portfolio_degraded.active && state.incidents.portfolio_order_pending.active,
+        'no reading is not a healthy reading');
+      for (const key of ['portfolio_owner_unavailable', 'portfolio_feed_delayed', 'portfolio_degraded', 'portfolio_config_restart_required',
+        'portfolio_order_pending', 'portfolio_execution_delayed', 'portfolio_main_add_expired'])
+        assert(read().clearBlockedKeys.has(key), key);
+      assert(!read().clearBlockedKeys.has('portfolio_health_unreadable'));
+      // Readable and still faulty: nothing clears. Readable and healthy: everything does.
+      readable = true;
+      assert.deepEqual(poll(), []); assert.deepEqual(poll(), ['portfolio_health_unreadable:cleared']);
+      h.pending = []; h.recovery = null;
+      assert.deepEqual([...poll(), ...poll()].sort(), ['portfolio_degraded:cleared', 'portfolio_order_pending:cleared']);
     } finally {
       assert(path.resolve(dir).startsWith(path.resolve(os.tmpdir()) + path.sep + 'portfolio-feed-health-'));
       fs.rmSync(dir, { recursive: true, force: true });

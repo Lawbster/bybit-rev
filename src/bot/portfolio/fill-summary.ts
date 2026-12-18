@@ -6,7 +6,11 @@ export interface PortfolioFillSummary {
   kind: 'open' | 'close'; reason: string; side: 1 | -1;
   qty: number; value: number; fees: number; net: number;
   firstAt: number; lastAt: number; terminal: boolean;
+  /** Ladder entries only: which rung this fill opened, counting from 1. */
+  rung?: number;
 }
+/** Frozen portfolio ladder depth (validateMainPolicyConfig requires 11). */
+const MAIN_RUNGS = 11;
 
 /** Reuse the authoritative lot allocator, without main policy memory or writes.
  * Entry fees are charged to realized PnL when the corresponding quantity closes.
@@ -29,7 +33,10 @@ export function portfolioFillSummaries(state: PortfolioLedger): PortfolioFillSum
     if (!g) {
       g = { orderId: e.orderId, links: [], owner: i.owner, source: i.source,
         kind: i.kind, reason: i.reason, side: i.side, qty: 0, value: 0, fees: 0,
-        net: 0, firstAt: e.at, lastAt: e.at, terminal: true };
+        net: 0, firstAt: e.at, lastAt: e.at, terminal: true,
+        // The reserved level is the number of rungs held before this add.
+        ...(i.owner === 'main' && i.kind === 'open' && Number.isInteger(i.reservation?.mainLevel)
+          ? { rung: i.reservation!.mainLevel! + 1 } : {}) };
       groups.set(key, g);
     }
     if (!g.links.includes(i.link)) g.links.push(i.link);
@@ -44,10 +51,16 @@ export function portfolioFillSummaries(state: PortfolioLedger): PortfolioFillSum
   return [...groups.values()];
 }
 
+const rungLabel = (fill: PortfolioFillSummary) => `${fill.rung}/${MAIN_RUNGS}`;
+/** Notification headline. A ladder entry says which rung it is. */
+export function portfolioFillTitle(fill: PortfolioFillSummary): string {
+  return fill.rung === undefined ? `${fill.kind}: ${fill.reason}` : `${fill.kind}: rung ${rungLabel(fill)}`;
+}
 export function portfolioFillFields(fill: PortfolioFillSummary) {
   const money = (v: number) => `${v < 0 ? '-' : '+'}$${Math.abs(v).toFixed(2)}`;
   return [
     { name: 'Owner', value: `${fill.owner} / ${fill.side === 1 ? 'LONG' : 'SHORT'}` },
+    ...(fill.rung === undefined ? [] : [{ name: 'Ladder rung', value: rungLabel(fill) }]),
     { name: 'Filled HYPE', value: fill.qty.toFixed(4).replace(/\.?0+$/, '') },
     { name: 'Average fill', value: `$${(fill.value / fill.qty).toFixed(4)}` },
     ...(fill.kind === 'close'

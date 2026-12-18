@@ -7,12 +7,29 @@ import { validateAggressive10Basis } from '../bot-config';
 import { aggressive10TpDecision } from '../aggressive10-policy';
 import { checkBatchTp, checkSoftStale } from '../strategy';
 import { normalizePriceToTick } from '../executor';
-import { mainCloseAllocation, mainControlBlocksAdd, mainInventoryKey, reserveApprovedMainAdd, type ApprovedMainAdd } from './main-bridge';
+import { mainAddCapitalAdmitted, mainCloseAllocation, mainControlBlocksAdd, mainInventoryKey, reserveApprovedMainAdd, type ApprovedMainAdd } from './main-bridge';
 import { ownedMainPositions } from './main-inventory';
 import { finalizeMainFlat, validateMainCloseTerms, type MainCloseTerms, type MainPartialAction } from './main-control-state';
-import { PortfolioExecutionCoordinator, type ExecutionResult, type PortfolioExchangeSnapshot } from './execution-coordinator';
+import { PortfolioExecutionCoordinator, WRITE_REFUSED, type ExecutionResult, type PortfolioExchangeSnapshot } from './execution-coordinator';
 import { epoch, positive } from './contract';
-import { cancelUnsubmittedReservation, PortfolioPersistenceError } from './ledger';
+import { cancelUnsubmittedReservation, PortfolioPersistenceError, type PortfolioLedger } from './ledger';
+
+/** The one batch-target decision for the owned ladder at this bid: original
+ * checkSoftStale + aggressive10TpDecision + checkBatchTp, in that order. Pure;
+ * the caller persists a phase change. Null when there is no ladder inventory.
+ * Used by TP maintenance and by the add path, which must not buy a rung at a
+ * price where the ladder should be taking profit.
+ */
+export function mainTargetDecision(s: PortfolioLedger, config: BotConfig, bid: number, now: number) {
+  const positions = ownedMainPositions(s);
+  if (!positions.length) return null;
+  const profile = s.mainControl?.memory.aggressive10Ladder;
+  if (!profile) throw new Error('main inventory lacks Agg10 profile');
+  const stale = checkSoftStale(positions, bid, now, config);
+  const target = aggressive10TpDecision(profile.tpPhase, Math.min(...positions.map(p => p.entryTime)), now,
+    stale.action === 'reduce_tp' ? stale.reducedTpPct! : config.tpPct, config.tpPct);
+  return { positions, profile, target, tp: checkBatchTp(positions, target.pct, bid) };
+}
 
 export class PortfolioMainRuntime {
   private busy = false;
@@ -58,6 +75,10 @@ export class PortfolioMainRuntime {
       if (mainInventoryKey(this.execution.store.snapshot) !== inventory) return { state: 'blocked', reason: 'main_inventory_changed' };
       const beforeCancel = evidenceIssue(a);
       if (beforeCancel) return { state: 'blocked', reason: beforeCancel };
+      // Refusals that are already knowable must not cost the ladder its resting
+      // TP. Both are tested again after cancellation, on newer evidence.
+      if (this.execution.writesRefused) return { state: 'blocked', reason: WRITE_REFUSED };
+      if (!mainAddCapitalAdmitted(this.execution.store.snapshot, a)) return { state: 'blocked', reason: 'main_shared_capital' };
       const quiet = await this.execution.quiesce('main'); if (quiet.state !== 'settled') return quiet;
       this.finalize();
       // Cancellation may consume the whole approval window. The live driver
@@ -173,13 +194,8 @@ export class PortfolioMainRuntime {
       const s = this.execution.store.snapshot, m = s.mainControl!, positions = ownedMainPositions(s);
       if (!positions.length) return { state: 'blocked', reason: 'no_main_inventory' };
       if (m.closeTerms || (m.partial && m.partial.completedAt === undefined)) return { state: 'blocked', reason: 'main_action_pending' };
-      const profile = m.memory.aggressive10Ladder;
-      if (!profile) throw new Error('main inventory lacks Agg10 profile');
-      const stale = checkSoftStale(positions, quote.bid, this.clock(), this.config);
-      const target = aggressive10TpDecision(profile.tpPhase, Math.min(...positions.map(p => p.entryTime)), this.clock(),
-        stale.action === 'reduce_tp' ? stale.reducedTpPct! : this.config.tpPct, this.config.tpPct);
+      const { profile, target, tp } = mainTargetDecision(s, this.config, quote.bid, this.clock())!;
       if (target.phase !== profile.tpPhase) this.execution.store.transaction(d => { d.mainControl!.memory.aggressive10Ladder!.tpPhase = target.phase; });
-      const tp = checkBatchTp(positions, target.pct, quote.bid);
       if (tp.hit) {
         const maker = Object.values(s.orders).find(i => i.owner === 'main' && !i.terminal && i.command?.protection?.kind === 'maker_tp');
         const grace = maker && quote.bid >= Number(maker.command!.protection!.price) ? this.config.makerTp?.touchGraceMs ?? 0 : 0;
@@ -187,8 +203,9 @@ export class PortfolioMainRuntime {
       }
       const current = Object.values(s.orders).find(i => i.owner === 'main' && !i.terminal);
       const qty = positions.reduce((n, p) => n + p.qty, 0);
+      // An order this process never sent says nothing about PostOnly at the venue.
       const makerFailed = Object.values(s.orders).some(i => i.owner === 'main' && i.terminal && i.appliedQty === 0
-        && i.cancelRequestedAt === undefined && i.command?.protection?.kind === 'maker_tp'
+        && i.cancelRequestedAt === undefined && i.unsentAt === undefined && i.command?.protection?.kind === 'maker_tp'
         && Math.abs(i.qty - qty) < 1e-8 && Number(i.command.protection.price) === normalizePriceToTick(tp.tpPrice, quote.tick, 'up')
         && i.at >= Math.max(...positions.map(p => p.entryTime)));
       // A definitively rejected/cancelled PostOnly attempt gets quantity-owned
@@ -199,6 +216,8 @@ export class PortfolioMainRuntime {
       if (current?.command?.protection?.kind === kind
         && Number(current.command.protection.price) === price && Math.abs(current.qty - current.appliedQty - qty) < 1e-8
         && current.cancelRequestedAt === undefined) return { state: 'settled', link: current.link };
+      // Do not cancel a resting TP while its replacement cannot be written.
+      if (this.execution.writesRefused) return { state: 'blocked', reason: WRITE_REFUSED };
       if (current) {
         const quiet = await this.execution.quiesce('main'); if (quiet.state !== 'settled') return quiet;
         this.finalize();

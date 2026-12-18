@@ -7,7 +7,7 @@ import type { OrderParamsV5, RestClientV5 } from 'bybit-api';
 import { attachedEntryPayload } from './attached-bracket';
 import { childTerminal } from './bracket-state';
 import { epoch } from './contract';
-import { validateCommand, type PortfolioOrderCommand } from './order-command';
+import { validateCommand, PortfolioWriteNotSentError, type PortfolioOrderCommand } from './order-command';
 import { BybitPortfolioEvidenceReader, type BybitEvidenceClient } from './bybit-evidence';
 
 export type BybitOrderClient = BybitEvidenceClient & Pick<RestClientV5, 'submitOrder' | 'cancelOrder'>;
@@ -71,9 +71,14 @@ export class BybitPortfolioOrders {
     return { orderId };
   }
   async submit(command: Readonly<PortfolioOrderCommand>): Promise<{ orderId: string }> {
-    const c = structuredClone(command); this.check(c);
-    const payload = portfolioOrderPayload(c);
-    this.permit({ kind: 'submit', command: structuredClone(c) });
+    const c = structuredClone(command);
+    let payload: OrderParamsV5;
+    // Everything in this block is local and synchronous. A failure here is proof
+    // that no request left this process, unlike any failure of the request itself.
+    try {
+      this.check(c); payload = portfolioOrderPayload(c);
+      this.permit({ kind: 'submit', command: structuredClone(c) });
+    } catch (e) { throw new PortfolioWriteNotSentError(e instanceof Error ? e.message : 'portfolio orders: local_refusal'); }
     let response: unknown;
     try { response = await this.client.submitOrder(payload); }
     catch { throw new Error('portfolio orders: submission_unknown'); }

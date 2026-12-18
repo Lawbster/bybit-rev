@@ -1,8 +1,138 @@
 # Shared HYPE portfolio: cutover runbook
 
-## December 18 ladder-add correction — built locally, not deployed
+## December 18 execution-review corrections — built locally, not deployed
 
-**Problem:** since the ladder reopened on December 17, every approved add was
+**Source:** Astra's December 18 engineering review of the live owner. The
+operator asked Claude to fix its first five items and to add the rung number to
+the ladder's Discord entry notice. The review's later items (ledger copying,
+final freshness before send, minute-rollover capital, slot ownership, worker
+restart, receipt clock tolerance) are not started. No signal, size, threshold or
+five-second evidence limit changes. Astra has not reviewed this code.
+
+**1. A failed TP cancellation could freeze the whole book.** A cancel request
+that errored left the order marked "cancel requested" but still live. Such an
+order no longer counts as verified protection, so reconciliation stopped before
+the account read. The ladder's quote comes from that read, and the only code
+that asked the venue again needed a fresh quote, so nothing retried. No owner
+could exit, including R3, which has no exchange-side stop.
+*Change:* every servicing pass now completes a recorded cancellation by itself,
+before reconciliation, with no quote, gate or approval involved. It asks at most
+once every five seconds per order, by that order's own ID, and a fill that races
+the retry is still settled from its receipts. A failing retry is reported as the
+pass error and tried again. An owner with an unfinished exit keeps its existing
+path. After a restart the first pass asks again at once.
+
+**2. An order that was never sent was treated as "maybe sent".** The PM2
+legacy-owner check runs after the order intent is saved and before the request.
+If it failed, nothing reached Bybit, but the intent waited for a receipt for
+ever, with the same freeze.
+*Change:* the order boundary now reports a refusal by its own local checks as
+"not sent". The owner then closes that intent locally (zero fill, marked
+`unsentAt`), releases its reservation, completes an attached bracket that can
+have no children, and keeps reading the account. For 15 seconds afterwards it
+writes no new order intent, so a lasting local fault cannot add a ledger record
+every pass; the issue `exchange_write_refused_locally` stays in health
+meanwhile. A locally refused maker TP is not read as a failed PostOnly attempt.
+*Unchanged:* a timeout, a lost response or a rejection answer from Bybit is
+still held as unknown until exchange evidence.
+
+**3. The ladder could add a rung after its TP price was reached.** Adds are
+approved by a timer as well as by a price drop, and the checks run after the TP
+was cancelled did not include the batch target, which lives in TP maintenance.
+With the maker TP off the book for the seconds an add takes, price could run
+through the target and the bot bought another rung instead.
+*Change:* the add decision, at every point it runs (before the cancel, after it
+and on the submission's own account read), now applies the same target decision
+as TP maintenance. A bid at or through the target refuses the add with
+`main_target_preempts_add`; the same pass then services the exit, by market if
+the maker order is gone. This predates the December 18 add correction, which
+re-ran the same decision and so carried the gap over.
+
+**4. Shared capital was tested only after the TP was cancelled.** An add that
+capital would refuse cancelled the TP, was refused, and had its TP replaced, on
+every pass.
+*Change:* the same capital test runs before the cancellation and refuses with
+`main_shared_capital`, leaving the resting TP untouched. The reservation still
+repeats the test after cancellation. A recent local write refusal is checked at
+the same point.
+
+**5. Two alert defects.** While the health file was unreadable, the watchdog
+announced every other portfolio incident as cleared after two samples; only two
+incident types were protected. Now none of them can clear until health is
+readable and no longer shows the fault. Separately, the health file labelled
+any unfinished protective order as resting, so a TP stuck in "cancel requested"
+never raised `portfolio_order_pending`. It is now labelled resting only when
+confirmed at the venue and not being cancelled, and its age for that alert
+counts from the cancel request.
+
+**Discord entry notice.** A ladder entry's headline is now `open: rung N/11`
+instead of `open: signal`, with a `Ladder rung` field beside the unchanged size
+and price fields. N is the number of rungs held after that fill. Other setups'
+notices are unchanged.
+
+**Verification, all offline on the simulated exchange:**
+`scripts/portfolio-write-recovery-tests.ts`, nine cases. Before the changes
+eight failed, reproducing items 1 to 4; the ninth is the unchanged rule that an
+ambiguous submission stays held.
+
+| Behaviour checked | Result |
+|---|---|
+| One failed TP cancel, then a healthy venue, R3 exit due | Cancel completed on the next pass, account reads resume, R3 closed, ladder protected by one TP |
+| Cancel keeps failing | One request per five seconds, same order only, error visible; resumes after restart |
+| Fill races the retried cancel | Settled from its receipts |
+| Entry, exit and attached entry refused locally | Intent closed, reservation released, account still read, one attempt per back-off, exit still owed and later sent |
+| Lost response on a submission | Still held as unknown |
+| Local refusal against a failed request at the Bybit boundary | Zero requests and "not sent", against one request and "unknown" |
+| TP placement refused locally | Placed again as a maker order |
+| Target reached after the cancel | No rung bought, ladder closed with its profit on the same pass |
+| Target reached before the cancel | No cancel, no rung, exit serviced |
+| Capital short | Refused before the cancel, same TP still resting |
+
+Feed-health gains a group (eleven) for the two alert defects; it fails under the
+old clear rule. Fill-summary covers the rung label. Also passing: execution,
+brackets, main runtime, main policy, add latency, setup runtime, slow loop,
+protection, shared account, lifecycle, Commander/status, latency, overlap
+exits, remaining sources, structural restart, sizing, foundation and the four
+Bybit boundary suites, plus both typechecks. Nothing was run against Bybit.
+
+**Not done, and one related gap seen while reading:** a rejection answered by
+Bybit, or a request that never arrived, still leaves the intent unresolved for
+ever, because "not found" is deliberately not terminal. That is the same freeze
+by another route and needs a design decision on venue history lag, not a quick
+patch. The synced ledger shows no such case so far.
+
+**Deployment, when the operator asks:** restart `hype-portfolio-live` and
+`hype-health-watchdog` as separate steps after build and preflight, per
+[PM2 operations](pm2-vps.md). The ledger gains one optional field, `unsentAt`,
+written only when a write is refused locally; an older build reads such a
+ledger but would treat a refused maker TP as a failed PostOnly attempt.
+`src/bot/portfolio-live.ts` also carries other uncommitted local work; this
+correction's part of that file is three lines.
+
+## December 18 ladder-add correction — operator confirmed deployed
+
+**Status — deployed December 18 at about 11:53 UTC.** The operator's pasted
+transcript shows the VPS fast-forwarded from `2fc5335` to `ae801bc` (this also
+brought in `dabca80`, which changes no runtime code), a clean build and
+production typecheck, and every pre-restart check passing: healthy, no
+recovery, nothing in flight, the ladder TP resting, kill timeout 120s and the
+nearest timeout about four hours away. With entries paused, only
+`hype-portfolio-live` was restarted, then `hype-health-watchdog`; the pause was
+removed and the PM2 list saved. Two read-only watchdog passes returned no
+incidents. The operator then reported that the ladder added a rung, its first
+add since it reopened on December 17.
+
+**Still to confirm from synced evidence:** the transcript's post-restart health
+read was taken seconds after the restart and shows the previous process's last
+file (start time December 11, no `performance.addExpiry`), so it does not prove
+which build is running. On the next sync, confirm a health file with a
+December 18 start time and `performance.addExpiry`, the add's status lines and
+pass time, `Service reads` at 1 on passes without an add, and no
+`portfolio_main_add_expired` incident. The add itself has not been checked
+against the logs.
+
+**Problem:** from the ladder's reopening on December 17 until this deployment,
+every approved add was
 refused with `main_approval_expired` or `main_capital_or_price_expired`. Over
 20.4 hours in position, 1,401 of 1,937 status passes ended that way and the
 ladder stayed at one rung. Each refused attempt cost two extra full account
@@ -19,7 +149,7 @@ after the TP cancellation. The ladder was flat from November 4 to December 17,
 so the add path had not run at the new latency. The November 12 correction and
 its regression cover maintenance reuse, not an add.
 
-**Local fix (no signal, size, gate, exit or threshold change):**
+**Fix (no signal, size, gate, exit or threshold change):**
 
 - `admissionEvidence()` performs the same full reconciliation as maintenance.
   With no pending order, issue or unfinished exit, it now records the same
@@ -84,15 +214,14 @@ seconds still stops reconciliation, as described under November 12. The cost of
 an add that is refused after its TP was cancelled is not bounded beyond the
 existing rejected-order backoff. No economics were run.
 
-**Deployment, when the operator asks:** build and preflight first, then restart
-`hype-portfolio-live` and `hype-health-watchdog` as separate steps, following
-[PM2 operations](pm2-vps.md) and the November 12 kill-timeout note below. The
-commit for this correction contains only this change; other local work that is
-not yet committed is not part of it. A fresh health file carrying
-`performance.addExpiry` proves the new build is the one running. After
-deployment, on the next ladder episode with a
-resting TP, confirm an add is submitted, `Service reads` is 1 on passes without
-an add, and no `portfolio_main_add_expired` incident appears.
+**Deployment record:** see Status above. The steps followed
+[PM2 operations](pm2-vps.md) and the November 12 kill-timeout note below: build
+and preflight first, then `hype-portfolio-live` and `hype-health-watchdog`
+restarted as separate steps. The commit for this correction (`ae801bc`)
+contains only this change; other local work that is not yet committed is not
+part of it and was not deployed with it. Astra has not yet reviewed the change.
+When checking a restart, read the health file only after its start time has
+changed; the file written during shutdown belongs to the previous process.
 
 ## November 17 confirmed-candle conflict — local fix, not deployed
 

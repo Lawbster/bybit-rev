@@ -8,7 +8,7 @@ import { PortfolioExecutionCoordinator as Coordinator, type PortfolioExecutionPo
   type PortfolioExchangeSnapshot, type PortfolioOrderEvidence } from '../src/bot/portfolio/execution-coordinator';
 import { PortfolioOwnerLease } from '../src/bot/portfolio/owner-lock';
 import { lockAccountLong } from '../src/bot/sfp-state';
-import { orderQuantity, validateCommand, type PortfolioOrderCommand } from '../src/bot/portfolio/order-command';
+import { orderQuantity, validateCommand, PortfolioWriteNotSentError, type PortfolioOrderCommand } from '../src/bot/portfolio/order-command';
 import { reserveGroup, ownerPosition, ownedTotals, type PortfolioStore } from '../src/bot/portfolio/ledger';
 import { MINUTE as M, TERMS, type SetupSource } from '../src/bot/portfolio/contract';
 
@@ -21,6 +21,8 @@ export class FakeExchange implements PortfolioExecutionPort {
   orders = new Map<string, Found>();
   longQty = 0; shortQty = 0;
   failSubmit = false; failCancel = false; hide = false; incomplete = false;
+  /** A local check refuses the write: nothing reaches the venue. */
+  refuseSubmit = false;
   extra: Partial<PortfolioExchangeSnapshot> = {};
   changeEvidence?: (e: Found) => void;
   waitSnapshot?: () => Promise<void>;
@@ -45,6 +47,7 @@ export class FakeExchange implements PortfolioExecutionPort {
       bid: 100, ask: 100, rules, ...this.extra };
   }
   async submit(c: PortfolioOrderCommand) {
+    if (this.refuseSubmit) throw new PortfolioWriteNotSentError('simulated local refusal before any request');
     validateCommand(c); assert(!this.orders.has(c.link), 'fake exchange received a duplicate submission');
     this.commands.push(structuredClone(c));
     const orderId = 'venue_' + this.commands.length;

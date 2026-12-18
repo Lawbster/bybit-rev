@@ -3,7 +3,7 @@
  * and ordering; this class never creates a competing daemon or account client.
  */
 import type { BotConfig } from '../bot-config';
-import { PortfolioMainRuntime } from './main-runtime';
+import { PortfolioMainRuntime, mainTargetDecision } from './main-runtime';
 import { evaluateMainAdd, evaluateMainExits, mainQuote, validateMainPolicyConfig,
   type MainPolicyInputs, type MainPolicyReport, type MainAddDecision } from './main-policy';
 import { closedMinuteEquity, type SetupFeedSnapshot } from './setup-runtime';
@@ -87,6 +87,15 @@ export class PortfolioMainDriver {
         // re-enter the busy main runtime from its reapproval callback.
         if (freshExit.action) return refuse('main_exit_preempts_add');
         if (JSON.stringify(freshDraft.mainControl) !== beforeFresh) store.transaction(s => { s.mainControl = freshDraft.mainControl; });
+        // The batch target is serviced by maintainTarget(), not by the exit
+        // predicates above, and its maker order is off the book while an add is
+        // in flight. A bid at or through the target means the ladder should be
+        // taking profit, not growing: the time gate alone can approve an add at
+        // any price. Refuse here; the enclosing pass services the exit.
+        const bid = mainQuote(x, this.now());
+        if (!bid) return refuse('quote_unavailable');
+        try { if (mainTargetDecision(freshDraft, this.config, bid.value.bid, this.now())?.tp.hit) return refuse('main_target_preempts_add'); }
+        catch { return refuse('main_target_unavailable'); }
         d = decide(); if (!d.approved) return refuse(d.reasons.join(';'));
         const at = this.now(), q = mainQuote(x, at), mark = this.feed.decisionMark(at);
         if (!q || !mark) return refuse('capital_mark_unavailable');

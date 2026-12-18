@@ -3,6 +3,23 @@ import path from 'path';
 import { loadPortfolioConfig } from './live-config';
 import { sizingProfile } from './sizing';
 import type { OperationalIncidentObservation } from '../operational-health';
+import type { PortfolioLedger } from './ledger';
+
+/** Every incident raised below from the owner's health file. When that file
+ * cannot be read none of them is observed, which is not the same as recovered. */
+const HEALTH_KEYS = ['portfolio_owner_unavailable', 'portfolio_feed_delayed', 'portfolio_degraded',
+  'portfolio_config_restart_required', 'portfolio_order_pending', 'portfolio_execution_delayed', 'portfolio_main_add_expired'];
+
+/** Unfinished orders as the owner publishes them. "resting" means VERIFIED
+ * resting protection: confirmed at the venue and not being cancelled. An order
+ * whose cancellation was requested is unresolved from that moment, however long
+ * it rested before, so its age for the pending-order alert starts there.
+ */
+export function portfolioPendingRows(s: Pick<PortfolioLedger, 'orders'>) {
+  return Object.values(s.orders).filter(o => !o.terminal).map(o => ({ link: o.link, owner: o.owner, reason: o.reason,
+    at: o.cancelRequestedAt ?? o.at,
+    resting: !!o.command?.protection && o.restingConfirmedAt !== undefined && o.cancelRequestedAt === undefined }));
+}
 
 /** Alert-only; explicit takeover retires old owner heartbeats, never collectors. */
 export function portfolioHealth(root: string, now: number): {
@@ -74,7 +91,9 @@ export function portfolioHealth(root: string, now: number): {
           accountReadMs: perf.reads?.account?.durationMs ?? null, lastRefreshMs: perf.service?.lastRefreshMs ?? null });
   } catch {
     alert('portfolio_health_unreadable', 'Cannot read portfolio configuration or expected health.', 'unreadable');
-    clearBlockedKeys.add('portfolio_execution_delayed'); clearBlockedKeys.add('portfolio_main_add_expired');
+    // No reading is not a healthy reading. Announce "cleared" only from a
+    // health file that could be read and no longer shows the fault.
+    for (const key of HEALTH_KEYS) clearBlockedKeys.add(key);
   }
   return { takeover, observations: rows, clearBlockedKeys };
 }

@@ -24,6 +24,9 @@ export interface Intent {
   allocationMode?: 'selected_ids' | 'pro_rata';
   restingConfirmedAt?: number;
   cancelRequestedAt?: number;
+  /** Closed locally because the transport proved no request was ever sent.
+   * Never set from a timeout, a lost response or a venue rejection. */
+  unsentAt?: number;
   mainPartialId?: string;
 }
 export interface Execution {
@@ -133,6 +136,11 @@ function validateIntent(i: Intent): void {
     epoch(t); if (t < i.at) throw new Error('order observation before intent');
   }
   if (i.restingConfirmedAt !== undefined && !i.command?.protection) throw new Error('unprotected resting order');
+  if (i.unsentAt !== undefined) {
+    epoch(i.unsentAt);
+    if (i.unsentAt < i.at || !i.terminal || i.orderId !== undefined || i.appliedQty !== 0
+      || i.restingConfirmedAt !== undefined || i.cancelRequestedAt !== undefined) throw new Error('unsent order carries exchange evidence');
+  }
   if (!Array.isArray(i.allocations)) throw new Error('invalid intent allocation');
   if (i.mainPartialId !== undefined && (i.owner !== 'main' || i.kind !== 'close' || !i.mainPartialId)) throw new Error('invalid main partial identity');
   if (i.reservation) validateReservation(i.reservation);
@@ -300,6 +308,27 @@ export function finishOrder(s: PortfolioLedger, link: string, status: 'Filled' |
     const available = i.kind === 'close' ? releaseAt(i.source, i.reason, last, at) : at;
     s.availableAfter[i.owner] = Math.max(s.availableAfter[i.owner] ?? 0, available);
     s.sourceAfter[i.source] = Math.max(s.sourceAfter[i.source] ?? 0, available);
+  }
+}
+/** Close a durable intent that provably never left this process: a local check
+ * refused it before any exchange request. No exchange evidence exists or can
+ * arrive, so waiting for a receipt would hold the whole book for nothing.
+ * The caller must hold that proof. A timeout, a lost response or a venue
+ * rejection is NOT proof and must stay unresolved until exact receipts.
+ */
+export function voidUnsentOrder(s: PortfolioLedger, link: string, at: number): void {
+  epoch(at); const i = s.orders[link];
+  if (!i || i.terminal || i.orderId !== undefined || i.appliedQty !== 0 || i.restingConfirmedAt !== undefined
+    || i.cancelRequestedAt !== undefined || Object.values(s.executions).some(f => f.link === link))
+    throw new Error('order was observed or submitted; exchange evidence is required');
+  // Same consequences as a venue rejection with no fill: reservation released,
+  // owner freed when flat, and the ladder's rejected-add back-off.
+  finishOrder(s, link, 'Rejected', 0, at); i.unsentAt = at;
+  const b = s.brackets?.[link];
+  if (b) {
+    // The children are created by the venue from the entry. No entry, no children.
+    if (b.children.length || b.cancelRequestedAt !== undefined) throw new Error('unsent entry has attached children');
+    b.completedAt = at;
   }
 }
 export function reconcile(s: PortfolioLedger, snapshot: {

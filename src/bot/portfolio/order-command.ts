@@ -10,6 +10,11 @@ export interface PortfolioOrderCommand {
   /** Attached atomically to the ENTRY. Never two independent reduce-only orders. */
   bracket?: { mode: 'Partial'; stop: string; target: string; triggerBy: 'LastPrice' };
 }
+/** Thrown by a transport ONLY when it is certain that no request left this
+ * process: a local check refused the write before any I/O. A timeout, a lost
+ * response or a venue rejection is never this error. Those stay unresolved
+ * until exact exchange evidence, because the venue may have acted. */
+export class PortfolioWriteNotSentError extends Error {}
 export interface PortfolioLotRules { step: number; minQty: number; maxMarketQty: number; minNotional: number; tick?: number; }
 export function checkLotRules(r: PortfolioLotRules): void {
   for (const n of [r.step, r.minQty, r.maxMarketQty, r.minNotional]) positive(n, 'instrument lot rule');

@@ -1,15 +1,23 @@
 # Ladder adds refused on expired evidence — evidence and task for Astra
 
 December 18, 2026. All times UTC. Prepared by Claude from the logs synced at
-09:39:22 and the current source. Nothing on the VPS was changed: no config,
-state or restart. Exit lateness was zero in every sample.
+09:39:22 and the current source. The investigation changed nothing on the VPS:
+no config, state or restart. Exit lateness was zero in every sample.
 
-## Update: fix built locally, your review requested
+## Update: deployed December 18, your review still requested
+
+The operator deployed commit `ae801bc` at about 11:53 UTC on December 18,
+without waiting for review, and reported that the ladder then added a rung, its
+first add since it reopened on December 17. The deployment record and the
+confirmations still owed from synced logs (new-build health marker, the add's
+status lines and timing) are in the runbook section linked below. The change is
+live without your review; please review it as final reviewer of live code.
+
+## Update: fix built, your review requested
 
 Later on December 18 the operator instructed Claude to fix it. Work items 1 and
 4 below are implemented and tested, and were committed and pushed the same day
-at the operator's request. Deployment is the operator's step; the runbook
-section records its status. Please review as final reviewer of live code.
+at the operator's request.
 
 The operator also reports that Bybit moved its trading engines from Singapore
 to Tokyo on November 12, which is the latency step described below.
@@ -37,7 +45,7 @@ to Tokyo on November 12, which is the latency step described below.
   reads in sequence, about 25–30 s at today's latency.
 
 Details, test table and rollout notes are in the
-[portfolio runbook](../portfolio-live.md#december-18-ladder-add-correction--built-locally-not-deployed).
+[portfolio runbook](../portfolio-live.md#december-18-ladder-add-correction--operator-confirmed-deployed).
 
 ## Task in one paragraph
 

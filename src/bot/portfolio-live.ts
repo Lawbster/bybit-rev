@@ -24,7 +24,8 @@ import { readPortfolioFunding, type FundingReceipt } from './portfolio/funding';
 import { buildPortfolioMonitor, PortfolioStatusLogger } from './portfolio/status';
 import { classifyPortfolioIssue, PortfolioIssueTracker } from './portfolio/feed-health';
 import { overextendedContextStatus } from './portfolio/main-policy';
-import { portfolioFillSummaries, portfolioFillFields } from './portfolio/fill-summary';
+import { portfolioFillSummaries, portfolioFillFields, portfolioFillTitle } from './portfolio/fill-summary';
+import { portfolioPendingRows } from './portfolio/health';
 import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
 import { BASE_SIZING, sizingProfile, sizingTickets } from './portfolio/sizing';
 import { PublicReadBackoff } from './portfolio/public-read-backoff';
@@ -204,8 +205,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
         reconciliation: observed ? { at: observed.observedAt, longQty: observed.longQty, shortQty: observed.shortQty,
           equity: observed.equity, availableBalance: observed.availableBalance } : null,
         owners: Object.fromEntries(OWNERS.map(o => [o, ownerPosition(s, o)])),
-        pending: Object.values(s.orders).filter(o => !o.terminal).map(o => ({ link: o.link, owner: o.owner, reason: o.reason,
-          at: o.at, resting: !!o.command?.protection })),
+        pending: portfolioPendingRows(s),
         recovery: s.recovery, feed: { ...(source.ready
           ? { health: source.value.health, loader: source.value.loader, price: source.value.price } : source), diagnostics: diagnostic },
         mainInputs: mainFeed.errors, mainMissingInputs: missingMain,
@@ -229,7 +229,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
             try { fills = portfolioFillSummaries(s); }
             catch (e) { reportDiagnostic(logDiagnostic, 'fill_summary', e); return false; }
             for (const fill of fills.filter(f => f.terminal && f.links.some(link => !notified[link]))) {
-              const sent = await alerts.notifySetupEvent('hypehedgeguy', fill.source, `${fill.kind}: ${fill.reason}`,
+              const sent = await alerts.notifySetupEvent('hypehedgeguy', fill.source, portfolioFillTitle(fill),
                 portfolioFillFields(fill), 'Shared HYPE portfolio account');
               if (sent) { for (const link of fill.links) notified[link] = true; atomicSfpJson(noticeFile, notified); }
               return sent; // One lifecycle notification per delivery, no restart burst.

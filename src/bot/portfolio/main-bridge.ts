@@ -36,6 +36,17 @@ export function mainControlBlocksAdd(s: PortfolioLedger, at: number): boolean {
   return !!(m && (m.closeTerms || (m.partial && m.partial.completedAt === undefined)
     || m.memory.forcedExitCooldownUntil > at || m.memory.damagedRegimeLatch.active || m.memory.regime.flatActive));
 }
+function mainAddRequest(a: ApprovedMainAdd): Reservation {
+  return { id: a.id, owner: 'main', source: 'main', side: 1, mainLevel: a.level,
+    requestedNotional: a.notional, decisionPrice: a.price, decisionAt: a.at, eligibleAt: a.at, expiresAt: a.at + MINUTE };
+}
+/** The shared-capital test of reserveApprovedMainAdd, for use BEFORE the resting
+ * exit is disturbed. Same formula and inputs. It grants nothing: the reservation
+ * repeats the test after cancellation, on newer evidence.
+ */
+export function mainAddCapitalAdmitted(s: PortfolioLedger, a: ApprovedMainAdd): boolean {
+  return admission(a.equity, decisionHeldMargin(s, a.at), [...Object.values(s.reservations), mainAddRequest(a)], a.feeRate).pass;
+}
 /** After the original strategy approves an add, reserve its unchanged sizing.
  * This function does not choose main-vs-setup phase priority or bypass any gate.
  */
@@ -57,10 +68,9 @@ export function reserveApprovedMainAdd(s: PortfolioLedger, a: ApprovedMainAdd): 
     || Object.values(s.reservations).some(r => r.owner === 'main')
     || Object.values(s.orders).some(i => i.owner === 'main' && !i.terminal)
     || (s.availableAfter.main ?? 0) > a.at) return null;
-  const r: Reservation = { id: a.id, owner: 'main', source: 'main', side: 1, mainLevel: a.level,
-    requestedNotional: a.notional, decisionPrice: a.price, decisionAt: a.at, eligibleAt: a.at, expiresAt: a.at + MINUTE };
+  const r = mainAddRequest(a);
   validateReservation(r);
-  if (!admission(a.equity, decisionHeldMargin(s, a.at), [...Object.values(s.reservations), r], a.feeRate).pass) return null;
+  if (!mainAddCapitalAdmitted(s, a)) return null;
   s.reservations[r.id] = r; return structuredClone(r);
 }
 export function mainCloseAllocation(s: PortfolioLedger, selectedIds?: readonly string[], qtyStep?: number) {

@@ -5,13 +5,13 @@ import { randomBytes } from 'crypto';
 import { admission, fillReserves } from './capital';
 import { MINUTE, epoch, positive, type Owner } from './contract';
 import { PortfolioOwnerLease } from './owner-lock';
-import { checkLotRules, orderQuantity, type PortfolioOrderCommand, type PortfolioLotRules } from './order-command';
+import { checkLotRules, orderQuantity, PortfolioWriteNotSentError, type PortfolioOrderCommand, type PortfolioLotRules } from './order-command';
 import { protectiveCommand, isRestingProtectionStatus, type ProtectionKind } from './protection';
 import { attachedBracketCommand, beginAttachedBracket, observeAttachedBracket } from './attached-bracket';
 import { childOpenKey, childTerminal, type BracketEvidence } from './bracket-state';
 import type { PortfolioWriteRequest } from './bybit-orders';
 import { validateMainCloseTerms, type MainCloseTerms } from './main-control-state';
-import { PortfolioStore, applyExecution, finishOrder, ownedTotals, prepareClose, prepareOpen, reconcile,
+import { PortfolioStore, applyExecution, finishOrder, ownedTotals, prepareClose, prepareOpen, reconcile, voidUnsentOrder,
   type Execution, type Intent, type PortfolioLedger } from './ledger';
 
 export interface PortfolioExchangeSnapshot {
@@ -43,6 +43,8 @@ export type PortfolioOrderEvidence = {
 export interface PortfolioExecutionPort {
   readonly transport: 'simulation' | 'bybit';
   snapshot(): Promise<PortfolioExchangeSnapshot>;
+  /** Rejects with PortfolioWriteNotSentError only when no request left the
+   * process. Any other failure means the venue may have received the order. */
   submit(command: Readonly<PortfolioOrderCommand>): Promise<{ orderId?: string }>;
   observe(command: Readonly<PortfolioOrderCommand>): Promise<PortfolioOrderEvidence>;
   cancel(command: Readonly<PortfolioOrderCommand>): Promise<void>;
@@ -63,6 +65,11 @@ export interface PortfolioExecutionOptions {
 }
 export type ExecutionResult = { state: 'submitted' | 'pending' | 'blocked' | 'settled'; reason?: string; link?: string };
 const EPS = 1e-8, MAX_EVIDENCE_AGE = 5000;
+/** A recorded cancellation is asked again at most this often while its order is still live. */
+const CANCEL_RETRY_MS = 5000;
+/** After a write was refused locally, no further intent is persisted for this long. */
+const WRITE_RETRY_MS = 15000;
+export const WRITE_REFUSED = 'exchange_write_refused_locally';
 const pending = (s: PortfolioLedger) =>
   Object.values(s.orders).filter(i => !i.terminal);
 
@@ -85,6 +92,14 @@ export class PortfolioExecutionCoordinator {
   private timing = emptyTiming();
   private lastSnapshotAt: number | null = null;
   private lastMaintenanceAt: number | null = null;
+  /** When each outstanding cancellation was last asked of the venue. Process
+   * memory only: after a restart the first servicing pass asks again at once. */
+  private cancelAttempts = new Map<string, number>();
+  private writeRefusedUntil = 0;
+  /** A local check refused a write moments ago. Each refused write leaves a
+   * durable closed intent, so callers must not prepare another one every pass
+   * while the local fault may still be present. */
+  get writesRefused(): boolean { return this.clock() < this.writeRefusedUntil; }
   get serviceTiming(): PortfolioServiceTiming {
     const at = this.clock();
     return { ...this.timing,
@@ -326,6 +341,7 @@ export class PortfolioExecutionCoordinator {
         this.timing.reusedMaintenance++;
         return { ...cache.result };
       }
+      await this.resumeCancellations(before);
       const snap = await this.refresh();
       if (snap) this.checkFilledCapital(snap);
       for (const r of Object.values(this.store.snapshot.exitRequests ?? {}))
@@ -333,12 +349,46 @@ export class PortfolioExecutionCoordinator {
       return this.recordMaintenance(snap);
     }, true);
   }
+  /** Record the durable cancel intent, then ask the venue once. An acknowledgement
+   * is not terminal evidence and a failure is not a release: either way the order
+   * stays owned until its exact receipts say how it ended. */
+  private async requestCancel(link: string): Promise<void> {
+    this.held();
+    const i = this.store.snapshot.orders[link];
+    if (!i?.command) throw new Error('cancellation lacks a durable command');
+    if (i.cancelRequestedAt === undefined) this.store.transaction(s => { s.orders[link].cancelRequestedAt ??= this.clock(); });
+    this.cancelAttempts.set(link, this.clock());
+    await this.port.cancel(structuredClone(i.command)); this.held();
+  }
+  /** A recorded cancellation is a decision already taken, not a one-shot request.
+   * While its order is still live it no longer counts as verified protection, so
+   * reconciliation stops before the account read and every owner's exit waits.
+   * Finish it here on each servicing pass. No caller's quote, gate or entry
+   * approval is needed for that, and those are exactly what a stopped account
+   * read takes away. The venue is asked about the same order by its own ID, so a
+   * fill that races the retry is still settled from its receipts. A failing
+   * retry propagates: it must stay visible, and the next pass tries again.
+   */
+  private async resumeCancellations(s: PortfolioLedger): Promise<void> {
+    for (const link of [...this.cancelAttempts.keys()]) if (s.orders[link]?.terminal !== false) this.cancelAttempts.delete(link);
+    for (const i of pending(s)) {
+      if (i.cancelRequestedAt === undefined || !i.command) continue;
+      // An unfinished owned exit quiesces its own orders below, as before.
+      if (s.exitRequests?.[i.owner] && s.exitRequests[i.owner]!.completedAt === undefined) continue;
+      const last = this.cancelAttempts.get(i.link), now = this.clock();
+      // A request sent moments ago may simply not be terminal yet.
+      if (last !== undefined && now >= last && now - last < CANCEL_RETRY_MS) continue;
+      await this.requestCancel(i.link);
+    }
+  }
   /** Result of the reconciliation just completed, plus the reuse proof for later
    * maintenance calls of the same unchanged serial pass. Recorded only with no
    * pending order, issue or unfinished exit left to service.
    */
   private recordMaintenance(snap: PortfolioExchangeSnapshot | null): { pending: number; resting: number; issue: string | null } {
     const after = this.store.snapshot;
+    // Keep a local write refusal visible for as long as writes are held back.
+    if (this.writesRefused) this.lastIssue ??= WRITE_REFUSED;
     const result = { pending: pending(after).filter(i => !this.observedResting.has(i.link)).length
         + Object.values(after.brackets ?? {}).filter(b => b.completedAt === undefined && !this.observedBrackets.has(b.parentLink)).length,
       resting: this.observedResting.size + 2 * this.observedBrackets.size, issue: this.lastIssue ?? after.recovery };
@@ -393,9 +443,19 @@ export class PortfolioExecutionCoordinator {
     if (!i?.command) throw new Error('submission not durably prepared');
     let ack: { orderId?: string };
     try { ack = await this.port.submit(structuredClone(i.command)); }
-    catch {
+    catch (e) {
+      this.held();
+      if (e instanceof PortfolioWriteNotSentError) {
+        // Proven local refusal: no request left this process, so there is no
+        // exchange outcome to wait for. Close the intent with its reservation
+        // now instead of holding every owner for a receipt that cannot exist.
+        const at = this.clock();
+        this.store.transaction(s => voidUnsentOrder(s, link, at));
+        this.writeRefusedUntil = at + WRITE_RETRY_MS; this.lastIssue = WRITE_REFUSED;
+        return { state: 'blocked', link, reason: WRITE_REFUSED };
+      }
       // It may have reached the venue. Never resend, infer rejection, or release.
-      this.held(); this.lastIssue = 'submission_outcome_unknown';
+      this.lastIssue = 'submission_outcome_unknown';
       return { state: 'pending', link, reason: this.lastIssue };
     }
     this.held();
@@ -408,6 +468,7 @@ export class PortfolioExecutionCoordinator {
   async open(reservationId: string, checkApproval?: (evidence: PortfolioExchangeSnapshot) => string | null): Promise<ExecutionResult> {
     return this.exclusive(async () => {
       if (!this.options.entriesAllowed()) return { state: 'blocked', reason: 'entries_paused' };
+      if (this.writesRefused) return { state: 'blocked', reason: WRITE_REFUSED };
       const snap = await this.refresh();
       if (!snap) return { state: 'blocked', reason: this.lastIssue! };
       this.checkFilledCapital(snap);
@@ -450,6 +511,7 @@ export class PortfolioExecutionCoordinator {
   async close(args: { owner: Owner; reason: string; allocations: { lotId: string; qty: number }[];
     allocationMode?: 'selected_ids' | 'pro_rata'; mainPartialId?: string }): Promise<ExecutionResult> {
     return this.exclusive(async () => {
+      if (this.writesRefused) return { state: 'blocked', reason: WRITE_REFUSED };
       const snap = await this.refresh();
       if (!snap) return { state: 'blocked', reason: this.lastIssue! };
       if (pending(this.store.snapshot).some(i => i.owner === args.owner) || this.activeBracket(args.owner))
@@ -469,8 +531,7 @@ export class PortfolioExecutionCoordinator {
       const i = this.store.snapshot.orders[link];
       if (!i || i.terminal || !i.command) return { state: 'blocked', reason: 'no_pending_owned_command' };
       if (await this.settle(i)) return { state: 'blocked', reason: 'already_terminal' };
-      this.held(); this.store.transaction(s => { s.orders[link].cancelRequestedAt ??= this.clock(); });
-      await this.port.cancel(structuredClone(i.command)); this.held();
+      await this.requestCancel(link);
       // Cancellation acknowledgement is not proof that a racing fill lost.
       return { state: 'pending', link, reason: 'awaiting_terminal_cancellation_evidence' };
     });
@@ -478,6 +539,7 @@ export class PortfolioExecutionCoordinator {
   /** One resting order per owner; cannot create two independent TP/SL siblings. */
   async protect(args: { owner: Owner; kind: ProtectionKind; price: number; reason?: string }): Promise<ExecutionResult> {
     return this.exclusive(async () => {
+      if (this.writesRefused) return { state: 'blocked', reason: WRITE_REFUSED };
       const snap = await this.refresh();
       if (!snap) return { state: 'blocked', reason: this.lastIssue! };
       const s = this.store.snapshot, lots = Object.values(s.lots).filter(p => p.owner === args.owner);
@@ -510,8 +572,7 @@ export class PortfolioExecutionCoordinator {
         const parent = this.store.snapshot.orders[b.parentLink];
         if (!parent.terminal) {
           if (!(await this.settle(parent))) {
-            this.store.transaction(s => { s.orders[parent.link].cancelRequestedAt ??= this.clock(); });
-            await this.port.cancel(structuredClone(parent.command!)); this.held();
+            await this.requestCancel(parent.link);
             if (!(await this.settle(this.store.snapshot.orders[parent.link]))) return { state: 'pending', reason: 'attached_entry_unresolved' };
           }
         }
@@ -532,8 +593,7 @@ export class PortfolioExecutionCoordinator {
         if (!i.command?.protection && i.kind !== 'open') return { state: 'pending', reason: 'owner_order_unresolved', link: i.link };
         if (!i.command) throw new Error('pending entry lacks durable command');
         if (await this.settle(i)) continue;
-        this.held(); this.store.transaction(s => { s.orders[i.link].cancelRequestedAt ??= this.clock(); });
-        await this.port.cancel(structuredClone(i.command)); this.held();
+        await this.requestCancel(i.link);
         if (!(await this.settle(this.store.snapshot.orders[i.link])))
           return { state: 'pending', reason: 'protection_cancellation_unconfirmed', link: i.link };
       }
@@ -584,6 +644,8 @@ export class PortfolioExecutionCoordinator {
       return { state: 'settled' };
     }
     if (this.clock() < request.notBefore) return { state: 'blocked', reason: 'exit_not_due' };
+    // The exit stays owed. Only the next attempt at writing it is held back.
+    if (this.writesRefused) return { state: 'pending', reason: WRITE_REFUSED };
     const quiet = await this.quiesceOwner(owner); if (quiet.state !== 'settled') return quiet;
     const snap = await this.refresh(); if (!snap) return { state: 'pending', reason: this.lastIssue! };
     const lots = Object.values(this.store.snapshot.lots).filter(p => p.owner === owner);
