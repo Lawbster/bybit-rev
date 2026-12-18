@@ -1,6 +1,139 @@
 # Shared HYPE portfolio: cutover runbook
 
-## December 18 ladder first buy $350 and R3 entries off — built locally, not deployed
+## December 18 CRSI four-day sizing — shadow only, built locally, not deployed
+
+**What it is.** HCBR01's `transfer` rule for the native CRSI long, recorded
+beside the unchanged orders. CRSI signals, timing, sizes, slots and the
+721-minute exit do not change, and every other strategy is untouched. Built by
+Claude from Astra's implementation task at the operator's request; Astra has not
+reviewed it. Sizing real orders by this rule is **not built**, and the study
+itself says no promotion on this history. Task, findings and evidence are in
+the local research library:
+`research/astra-6.3-hype-crsi-reallocation-task-for-implementation-engineer-2026-12-18.md`,
+`research/astra-hype-crsi-budget-2026-12-18.md` and
+`research/fable-5.2-hype-crsi-reallocation-implementation-findings-2026-12-18.md`.
+
+**Switch.** Optional `crsiBudgetShadow: true` in the owner's local
+`portfolio-live-config.json`. Absent or false: nothing is recorded and the
+owner behaves exactly as before. Turning it on is a separate operator decision.
+
+**Rule.** B is the CRSI ticket of the effective sizing profile ($8,666.67 on
+AA01), at full precision. Take the UTC day containing the *start* of the
+15-minute signal bar, the five completed daily closes before that day, and
+count the strictly higher close-to-close changes among the four. A bar ending
+at midnight belongs to the day before.
+
+| Higher closes | Shadow request | Balance change, on the entry's first confirmed fill only |
+|---|---:|---|
+| Exactly 2 | 0.5 B | Bank one unused half |
+| 0 or 1, with a half available | 1.5 B | Spend one half |
+| 0 or 1, none available | B | None |
+| 3 or 4, or no usable daily closes | B | None |
+
+**What is recorded.** State in `<stateFile>.crsi-budget-shadow.json` and a
+journal in `<stateFile>.crsi-budget-shadow.jsonl`, both apart from the ledger.
+Per sealed CRSI signal: signal ID, source window, the five closes and when they
+were published, the count, B, the proposed size, the balance before, what the
+owner actually decided, and whether the same capital check would have admitted
+the proposed size. An acknowledgement earns nothing. A confirmed zero fill, a
+never-sent order or a released reservation cancels the proposal. An unknown
+outcome leaves it pending, which holds a debit against reuse. Partial fills and
+repeated receipts count once. A restart reads the same file. A proposal the
+capital check would have refused cannot move the balance.
+
+**Daily closes** come from the ladder's existing daily candle source, which
+keeps only bars that were already closed when requested. If that source is not
+healthy at the decision, for example in the first seconds after midnight, there
+is no count and the shadow requests B.
+
+**Health.** `crsiBudgetShadow`: null when off, otherwise the balance, pending
+count, counts of smaller and larger proposals and the last proposal. No account
+values.
+
+**Capital check, item 1 of the task.** The study's one failed capital proof is a
+disagreement inside the research tools, not a live incident: the simulator's
+fill check marked the book at the adverse fill price and left out the closing
+fee of the position being opened; the independent proof marked at the minute
+open and included it. On the November 11 23:02 UTC fill that is +$5.04 against
+−$5.29. The failed study stands. Tested separately with a fill check that
+agrees with the proof, on the same parent and candidate: the parent is
+unchanged, the candidate passes its proof, one PA07 short is refused at fill and
+one later CRSI entry is admitted (candidate less parent +$1,943 instead of the
+unusable +$1,751).
+**The live owner does not have that omission**: before sending, admission
+reserves both fees of the new ticket and uses the exchange's own equity. It has
+a related gap of its own, shown on the real coordinator: admission does not
+count the 0.2% add-on of lots that are already open, while the standing
+post-fill limit does. In a narrow band of equity (about 0.2% of the open
+auxiliary notional less 0.055% of the new ticket, for example $42 when adding
+PA07 beside open L2 and R5) an entry is admitted, fills, and then latches
+`filled_capital_limit` recovery. `src/bot/portfolio/fill-safety.ts` evaluates
+that limit before submission from values known then. **It is not wired in**:
+using it would refuse entries that are admitted today, which is a live
+admission change for the operator to decide.
+
+**Verification, all offline.**
+`scripts/portfolio-crsi-budget-shadow-tests.ts`, eleven cases: the count
+including equal closes, midnight and late or missing data; the request table;
+2, 1, 1 from zero giving 0.5 B, 1.5 B, B; a refused entry banking nothing; an
+acknowledgement, a held debit and a zero fill; split fills, duplicate receipts
+and a restart; a proposal the capital check would refuse; 400 mixed outcomes
+against the study's own rule; and identical owner orders with the shadow on,
+off or throwing. `scripts/portfolio-capital-boundary-tests.ts`, four cases:
+the sealed November 11 numbers on both sides of the boundary, and the live band
+on the real coordinator. `scripts/portfolio-hype-crsi-shadow-parity.cjs` (kept with
+the study's own scripts in the local research library, not in git): the
+study's verifier passes first; then the module's count equals the study's for
+all 274 archived CRSI signals, and on all 47 valid account paths (7,410 orders,
+5,919 fills) it requests the same size and carries the same balance. January
+2026: 125 fills, 48 smaller, 40 larger, +$4,208, no displaced trade; calendar
+2025 +$2,896. Also passing: ladder size and R3, write recovery, setup runtime,
+lifecycle, execution, brackets, sizing, shared account, main policy, feed
+health, Commander/status and both typechecks.
+
+**Not tested or not done.** Nothing ran against Bybit. The entry-point wiring
+of the switch is covered by typecheck only. The live daily source is the
+exchange's daily candle, not the study's minute tape; agreement between the two
+on live signals is unmeasured until the shadow has run. The shadow does not
+simulate a separate candidate book: when the proposed size would change an
+admission it records that and stops. No qualification check of the frozen study
+is changed by this work.
+
+**To switch the shadow on, when the operator decides.** After pull and build,
+with entries paused as in the cutover below:
+
+```bash
+(
+set -euo pipefail
+cd /opt/bybit-rev
+test -f portfolio-pause
+cp portfolio-live-config.json "$HOME/portfolio-live-config.pre-crsi-shadow.$(date -u +%Y%m%dT%H%M%SZ).json"
+TMP="$(mktemp ./portfolio-live-config.json.XXXXXX)"
+jq '.crsiBudgetShadow = true' portfolio-live-config.json > "$TMP"
+mv -- "$TMP" portfolio-live-config.json
+jq '{crsiBudgetShadow, mainBaseUsdt, r3EntryEnabled, sizingProfile, enabled, mode, entryEnabled}' portfolio-live-config.json
+)
+```
+
+Then restart `hype-portfolio-live` only and wait for the new process as in
+block 4 below. Expect `crsiBudgetShadow` in health to be an object with
+`balance` 0 and `proposals` 0, and every order to be sized as before. To
+switch it off, delete the field (`jq 'del(.crsiBudgetShadow)'`) and restart;
+the state file can stay.
+
+## December 18 ladder first buy $350 and R3 entries off — operator confirmed deployed
+
+**Status — settings loaded December 18 at 16:43 UTC.** The operator's pasted
+transcript shows the VPS at `8ec93dc`, the two fields set in the local config,
+`hype-portfolio-live` restarted (start 16:43:33 UTC) and health reporting
+`mainBaseUsdt` 350, `mainBaseOverride` 350, `mainCycleBaseUsdt` 800 and
+`r3EntryEnabled` false with no recovery. The watchdog's read-only pass returned
+no incidents; watchdog and Commander were restarted. The status log showed
+`R3 OFF (no new entries)` and `Ladder first buy: $350.00 for new cycles | open
+cycle keeps $800.00 until flat`. At that moment the ladder held one $800 rung of
+a cycle opened before the change, R3 was flat, and entries were still paused by
+the deploy. **Not yet observed:** a first buy at $350, and an R3 signal recorded
+as `source_disabled`.
 
 **Decision (operator, December 18):** ladder first buy $800 → $350 with the same
 1.35 multiplier, 11 rungs and rules; new R3 entries off. The other five tickets,

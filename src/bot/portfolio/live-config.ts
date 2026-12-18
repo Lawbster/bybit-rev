@@ -15,6 +15,9 @@ export interface PortfolioLiveConfig {
   mainBaseUsdt?: number;
   /** false blocks NEW R3 entries; absent means enabled. Exits are unaffected. */
   r3EntryEnabled?: boolean;
+  /** true records the HCBR01 four-day CRSI sizing proposals beside the unchanged
+   * orders. Absent or false: nothing is recorded. Never changes an order. */
+  crsiBudgetShadow?: boolean;
 }
 export function loadPortfolioConfig(file = 'portfolio-live-config.json'): PortfolioLiveConfig {
   const c: PortfolioLiveConfig = JSON.parse(fs.readFileSync(file, 'utf8'));

@@ -29,6 +29,7 @@ import { portfolioPendingRows } from './portfolio/health';
 import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
 import { BASE_SIZING, sizingProfile, sizingTickets, effectiveMainBase, effectiveR3Entry } from './portfolio/sizing';
 import { mainCycleBase } from './portfolio/main-inventory';
+import { CrsiBudgetShadow } from './portfolio/crsi-budget-shadow';
 import { PublicReadBackoff } from './portfolio/public-read-backoff';
 
 const hash = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -116,9 +117,17 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
     stopMainFeed = () => mainFeed.stop(); mainFeed.start();
     void mainFeed.prepare();
     const main = new PortfolioMainRuntime(execution, mainConfig);
+    // HCBR01 shadow sizing: recorded beside the unchanged orders, never part of them.
+    let crsiShadow: CrsiBudgetShadow | null = null;
+    if (config.crsiBudgetShadow === true) {
+      try { crsiShadow = new CrsiBudgetShadow(config.stateFile + '.crsi-budget-shadow.json', config.stateFile + '.crsi-budget-shadow.jsonl'); }
+      catch (e) { reportDiagnostic(logDiagnostic, 'crsi_budget_shadow', e); }
+    }
+    const shadow = crsiShadow;
     const driver = new PortfolioMainDriver(main, mainConfig, mainFeed, { entriesAllowed, diagnostic: logDiagnostic });
     const setups = new PortfolioSetupRuntime(execution, feed, { entriesAllowed, feeRate: .00055, main, diagnostic: logDiagnostic,
-      sizingProfile: profile ?? BASE_SIZING, disabledSources: r3Entry === false ? ['R3'] : [] });
+      sizingProfile: profile ?? BASE_SIZING, disabledSources: r3Entry === false ? ['R3'] : [],
+      onSealed: shadow ? e => { shadow.observeSeal(e, { sizingProfile: profile, daily: mainFeed.latest(e.at).hype1d }); } : undefined });
     const runtime = new PortfolioRuntime(execution, driver, setups);
     const noticeFile = config.stateFile + '.notified.json', fundingFile = config.stateFile + '.funding.json';
     const notified: Record<string, true> = fs.existsSync(noticeFile) ? JSON.parse(fs.readFileSync(noticeFile, 'utf8')) : {};
@@ -203,6 +212,8 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       // First buy of the ladder cycle that is open now; a display failure must not interrupt servicing.
       let cycleBase: number | null = null;
       try { cycleBase = mainCycleBase(s); } catch (e) { reportDiagnostic(logDiagnostic, 'main_cycle_base', e); }
+      let crsiBudgetShadow: ReturnType<CrsiBudgetShadow['summary']> | null = null;
+      if (shadow) try { shadow.reconcile(s); crsiBudgetShadow = shadow.summary(); } catch (e) { reportDiagnostic(logDiagnostic, 'crsi_budget_shadow', e); }
       const measuredAt = Date.now(), tickMs = measuredAt - started;
       const performance = { ...latencyTracker.update(tickMs, exitLatenessMs(s, measuredAt, started), measuredAt),
         addExpiry: addExpiryTracker.update(report?.add, measuredAt),
@@ -213,6 +224,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
         // Effective owner-local settings. The override is published as written so
         // the watchdog can tell a config edit that this process has not loaded.
         mainBaseUsdt: mainBase, mainBaseOverride: config.mainBaseUsdt ?? null, mainCycleBaseUsdt: cycleBase, r3EntryEnabled: r3Entry,
+        crsiBudgetShadow,
         entryEnabled: entriesAllowed(), status: issue ? 'degraded' : 'healthy', error: issue,
         degradedSince: degradation.degradedSince, degradation,
         reconciliation: observed ? { at: observed.observedAt, longQty: observed.longQty, shortQty: observed.shortQty,

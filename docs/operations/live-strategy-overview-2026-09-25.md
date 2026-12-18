@@ -10,9 +10,9 @@ One account. One trading service. Seven rule sets.
 
 **AA01 sizing loaded — confirmed by the operator's October 25 health paste.** `AA01-PA07-3x-L2-R5-2x-others-1.3x-v1` is also present in the October 27 08:32:35 UTC synced snapshot: entries armed but **degraded by a candle gap**, all owners flat, no pending work/recovery, equity/free **$23,296.70**. This is dated evidence; check `-status` for current enablement. Existing positions, submitted orders and protection retain their original quantities. Both older profiles remain supported, and an absent field still means baseline `HS01-base-v1`. [Verification and limits](portfolio-adx-sizing-2026-10-25.md); [cutover/rollback](portfolio-live.md#october-25-adx-sizing).
 
-**December 18 decision — ladder first buy $350, R3 entries off: built locally, not deployed.** The tables and figures below still describe what is live. Once the operator sets the two local fields and restarts, new ladder cycles start at **$350** on the same 1.35 schedule (eleven rungs **$26,144** instead of $59,757) and the MACD R3 short takes **no new entries**; its open position, if any, keeps its indicator exit and 12-hour timeout. **A ladder cycle that is open at the change keeps its $800 schedule until it is flat.** The other five tickets, every gate and every exit are unchanged.
+**December 18 decision — ladder first buy $350, R3 entries off: operator confirmed deployed, settings loaded 16:43 UTC.** The allocation table further down still lists the previous ladder and R3 sizes; this block is the current state. New ladder cycles start at **$350** on the same 1.35 schedule (eleven rungs **$26,144** instead of $59,757) and the MACD R3 short takes **no new entries**; an open R3 position keeps its indicator exit and 12-hour timeout. **A ladder cycle opened before the change keeps its $800 schedule until it is flat** (one $800 rung was open at the change). A first buy at $350 had not yet been observed when this was written. The other five tickets, every gate and every exit are unchanged.
 
-| After the change | Now | Then |
+| | Before | Since December 18 |
 |---|---:|---:|
 | Ladder, eleven rungs at cost | $59,757 | $26,144 nominal; **$32,932** was the highest in the $350 replay, after partial exits and re-buys |
 | MACD short, R3 | $13,000 | Off for new entries |
@@ -20,7 +20,7 @@ One account. One trading service. Seven rule sets.
 | Internal capital estimate | $22,464 | $16,723 nominal; $17,002 with the replay's highest ladder cost |
 | Ladder −14% emergency rule, in dollars on a full ladder | $8,366 | $3,660 nominal; $4,610 on the replay's highest ladder cost |
 
-The −14% rule is still a price loss on ladder inventory, not an account-loss ceiling. In Astra's replay from flat with $18,055.60, the worst fall at $350 with R3 off used 39.41% of starting cash at normal fills and 42–43% with worse fills. A smaller ladder frees capital, so more setup entries are admitted than before; that replay includes it. Evidence: Astra's $350 replay, `research/astra-6.3-portfolio-350-findings-2026-12-18.md` in the local research library. [Settings, open-cycle rule and cutover](portfolio-live.md#december-18-ladder-first-buy-350-and-r3-entries-off--built-locally-not-deployed).
+The −14% rule is still a price loss on ladder inventory, not an account-loss ceiling. In Astra's replay from flat with $18,055.60, the worst fall at $350 with R3 off used 39.41% of starting cash at normal fills and 42–43% with worse fills. A smaller ladder frees capital, so more setup entries are admitted than before; that replay includes it. Evidence: Astra's $350 replay, `research/astra-6.3-portfolio-350-findings-2026-12-18.md` in the local research library. [Settings, open-cycle rule and cutover](portfolio-live.md#december-18-ladder-first-buy-350-and-r3-entries-off--operator-confirmed-deployed).
 
 | Allocation | Baseline | Selected new-entry ticket |
 |---|---:|---:|
@@ -50,7 +50,7 @@ Choose a setup. Sizes below show **AA01 / original baseline** for comparison; th
 
 ### Ladder
 
-**Pending, not deployed:** first buy $350 for new cycles. Rungs would be $350, $473, $638, $861, $1,163, $1,569, $2,119, $2,860, $3,861, $5,213 and $7,037, for $26,144 in total; a cycle already open keeps the $800 schedule below until it is flat.
+**Since December 18 (operator confirmed):** first buy $350 for new cycles. Rungs are $350, $473, $638, $861, $1,163, $1,569, $2,119, $2,860, $3,861, $5,213 and $7,037, for $26,144 in total. A cycle opened before the change keeps the $800 schedule below until it is flat.
 
 **Long · $800 base × 1.35 · up to 11 rungs · Aggressive10 profile.** Buy repeatedly when the gates permit; no positive SFP or support-bounce signal is needed.
 
@@ -163,7 +163,7 @@ An existing SF08 trade, all three slots occupied, shared-capital limits, crossed
 
 ### MACD
 
-**Pending, not deployed:** new R3 entries off by the operator's December 18 decision. Its signals are still observed and recorded, never traded later; an open R3 position keeps the exits below. On deployment this setup moves to the stopped list.
+**Since December 18 (operator confirmed): new R3 entries are off** by the operator's decision. Its signals are still observed and recorded, never traded later; an open R3 position keeps the exits below. The rest of this section describes a setup that no longer opens trades.
 
 **Short · $13,000 / $10,000 fixed · dedicated R3 allocation.** Trade a fresh downward momentum change, not every negative MACD candle.
 
@@ -208,6 +208,8 @@ Blocks: L2 occupied, no slot/capital, pause or invalid/late data/execution evide
 Blocks: R5 occupied, no slot/capital, pause or invalid/late data/execution evidence. It may coexist with the separate MACD short; ladder gates do not apply.
 
 ### CRSI
+
+**Shadow recorder, built locally, not deployed, off by default:** a research rule that would size this trade from the four daily closes before the signal (half size after exactly two higher closes, one and a half after none or one when a half is banked) can be recorded beside the real orders. It changes no order, size, signal or exit, and the study behind it says no promotion on current history. [Rule, switch and evidence](portfolio-live.md#december-18-crsi-four-day-sizing--shadow-only-built-locally-not-deployed).
 
 **Long · $8,666.67 / $6,666.67 · shared slot.** Buy the first recovery out of an extreme Connors RSI reading.
 

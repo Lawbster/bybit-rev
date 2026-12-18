@@ -5,11 +5,11 @@
  */
 import { MINUTE as M, epoch, positive } from './contract';
 import { PortfolioExecutionCoordinator, type PortfolioExchangeSnapshot, type ExecutionResult } from './execution-coordinator';
-import { cancelUnsubmittedReservation, type PortfolioLedger } from './ledger';
+import { cancelUnsubmittedReservation, decisionHeldMargin, type PortfolioLedger } from './ledger';
 import { dueEntrySources, dueOwnedExits, expireUnsubmittedEntries, scheduleOwnedExits, sealEntryPoll,
   type EntryPoll, type EntryScheduleResult } from './lifecycle';
 import type { MacdPublication } from './macd-signals';
-import type { Decision } from './allocation';
+import type { Decision, Reservation } from './allocation';
 import type { PortfolioMainRuntime } from './main-runtime';
 import { reportDiagnostic, type RuntimeDiagnostic } from '../../runtime-diagnostics';
 
@@ -24,6 +24,12 @@ export interface SetupFeedSnapshot {
 export interface SetupFeedPort {
   request(now: number): void;
   latest(now: number): { ready: false; reason: string } | { ready: true; value: SetupFeedSnapshot };
+}
+/** Read-only notice of one sealed entry group, for shadow bookkeeping. The
+ * capital inputs are those of the decision, taken before the group was reserved. */
+export interface SealObservation {
+  at: number; poll: EntryPoll; decisions: Decision[]; equity: number; feeRate: number;
+  heldMargin: number; pending: Reservation[];
 }
 export interface SetupTickReport {
   startedAt: number; endedAt: number; feedIssue: string | null; executionIssue: string | null;
@@ -53,7 +59,10 @@ export class PortfolioSetupRuntime {
       main?: Pick<PortfolioMainRuntime, 'maintain'>; sizingProfile?: import('./sizing').SizingProfile;
       /** Sources whose NEW entries the operator switched off. Their signals are
        * still observed and sealed; open positions keep every exit. */
-      disabledSources?: readonly import('./contract').SetupSource[] }) {
+      disabledSources?: readonly import('./contract').SetupSource[];
+      /** Called after a group is durably sealed. It cannot change the group, and
+       * a failure inside it is reported and ignored. */
+      onSealed?: (e: SealObservation) => void }) {
     if (!Number.isFinite(options.feeRate) || options.feeRate < 0) throw new Error('invalid setup runtime fee');
   }
   private now(): number { const at = (this.options.clock ?? Date.now)(); epoch(at); return at; }
@@ -158,12 +167,17 @@ export class PortfolioSetupRuntime {
     if (!value?.price) { report.entryStatus = 'inputs_unavailable'; return; }
     const draft = this.execution.store.snapshot;
     const equity = closedMinuteEquity(draft, evidence.decisionCash!, value.price, now);
+    const capital = this.options.onSealed ? { heldMargin: decisionHeldMargin(draft, now), pending: structuredClone(Object.values(draft.reservations)) } : null;
     const result = sealEntryPoll(draft, value.poll, { ...value.price, equity,
       equityKnownAt: evidence.decisionCash!.observedAt, feeRate: this.options.feeRate,
       sizingProfile: this.options.sizingProfile, disabledSources: this.options.disabledSources,
       entriesBlocked: !this.options.entriesAllowed() });
     if (result.status === 'sealed') this.execution.store.transaction(s => { Object.assign(s, draft); });
     report.entryStatus = result.status; report.decisions = result.decisions;
+    if (result.status === 'sealed' && capital) {
+      try { this.options.onSealed!({ at: now, poll: structuredClone(value.poll), decisions: structuredClone(result.decisions), equity, feeRate: this.options.feeRate, ...capital }); }
+      catch (e) { reportDiagnostic(this.options.diagnostic, 'entry_seal_observer', e); }
+    }
   }
   async tick(): Promise<SetupTickReport> {
     if (this.busy) throw new Error('setup runtime tick already in flight');
