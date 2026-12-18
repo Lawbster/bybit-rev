@@ -106,6 +106,7 @@ export function reserveGroup(s: PortfolioLedger, args: {
   at: number; price: number; priceKnownAt: number; equity: number; feeRate: number;
   signals: readonly PortfolioSignal[]; entriesBlocked?: boolean;
   sizingProfile?: import('./sizing').SizingProfile;
+  disabledSources?: readonly import('./contract').SetupSource[];
 }): Decision[] {
   if (args.at <= s.lastDecisionAt) throw new Error('decision group already sealed or out of order');
   const seen = new Set(s.decisions.map(d => d.id));
@@ -119,7 +120,7 @@ export function reserveGroup(s: PortfolioLedger, args: {
 /** Only a never-submitted reservation can be abandoned locally. An unresolved
  * submission requires exchange terminal evidence through finishOrder instead.
  */
-export function cancelUnsubmittedReservation(s: PortfolioLedger, id: string, at: number, reason: 'expired' | 'paused' | 'preflight_failed'): void {
+export function cancelUnsubmittedReservation(s: PortfolioLedger, id: string, at: number, reason: 'expired' | 'paused' | 'preflight_failed' | 'source_disabled'): void {
   epoch(at); const r = s.reservations[id];
   if (!r || at < r.decisionAt || Object.values(s.orders).some(i => i.kind === 'open' && i.lotId === id))
     throw new Error('reservation submitted, missing or not yet known');

@@ -1,13 +1,241 @@
 # Shared HYPE portfolio: cutover runbook
 
-## December 18 execution-review corrections — built locally, not deployed
+## December 18 ladder first buy $350 and R3 entries off — built locally, not deployed
+
+**Decision (operator, December 18):** ladder first buy $800 → $350 with the same
+1.35 multiplier, 11 rungs and rules; new R3 entries off. The other five tickets,
+every gate and every exit are unchanged. Evidence and task, both in the local
+research library: `research/astra-6.3-portfolio-350-findings-2026-12-18.md` and
+`research/fable-5.2-portfolio-implementation-task-for-astra-6.3-2026-12-18.md`.
+Built by Claude on the operator's instruction. Astra has not reviewed it.
+
+**How it is set.** Two optional fields in the owner's local
+`portfolio-live-config.json`, like `sizingProfile`:
+
+| Field | Absent | Set |
+|---|---|---|
+| `mainBaseUsdt` | The pinned `bot-config.json` value, $800 | `350` or `800` only |
+| `r3EntryEnabled` | Enabled | `false` blocks new R3 entries |
+
+`bot-config.json` and its `mainConfigSha256` pin are **not** changed. Changing
+that tracked file would have made a plain pull-and-restart refuse to start until
+the pin was edited by hand; with a local field, pulling changes nothing until
+the operator edits the config and restarts, and removing the fields is the
+rollback. Any other value (for example `500`, `"350"`, `"false"`) blocks all
+new entries and adds with `main_base_invalid` or `r3_entry_flag_invalid`, while
+exits and existing inventory are still serviced.
+
+**Open-cycle rule: a cycle keeps the first buy it opened with until it is
+flat.** The size of the next rung is read from the open rungs' own durable
+reservations (each was reserved at first buy × 1.35^level), not from the
+config. The configured first buy sizes only the first rung of the next cycle. A
+restart reads the same ledger and gives the same sizes; one cycle can never mix
+two schedules, and the order boundary refuses a rung that is off its cycle's
+schedule. Chosen over "deploy only while flat" because it needs no flat ladder
+to deploy, treats the open cycle exactly as today, and also covers a rollback.
+**Consequence:** a cycle that is open at deployment continues on the $800
+schedule (rungs 9, 10 and 11 would be $8,826, $11,915 and $16,085). Shrinking
+an open cycle's remaining rungs would be a different, unreplayed rule and is
+not built.
+
+**$350 schedule.** Rungs: $350.00, $472.50, $637.88, $861.13, $1,162.53,
+$1,569.41, $2,118.71, $2,860.25, $3,861.34, $5,212.81, $7,037.29; eleven rungs
+cost **$26,143.85** against $59,757.37 before. Partial exits can free rungs
+that are bought again: the $350 replay's highest ladder cost was **$32,931.90**.
+Capital budgeting follows by itself, since it uses each reservation's actual
+size; a smaller ladder frees capital, so more setup entries can be admitted,
+as the replay already includes.
+
+**R3 off.** R3's four-hourly signal is still observed and its window sealed, so
+nothing is caught up later; the decision is recorded as `source_disabled` and
+takes no slot or capital. An R3 entry reserved before the switch is released
+through the normal durable cancellation only while provably unsubmitted; a
+submitted or unknown one stays owned until its receipts. An R3 position that is
+already open keeps its indicator exit and 12-hour timeout. Re-enabling never
+submits a missed signal.
+
+**Checking R3 afterwards.** No live shadow book is kept. R3's would-be trades
+are read from Astra's forward-parity replay (PFP01,
+`scripts/portfolio-forward-parity-lib.cjs`, outputs under
+`backtests/portfolio-forward-parity/`), which reproduces every R3 signal from
+published data once it has been extended to the latest sync. Review the first
+30 completed would-be trades. The exact report row for that count is Astra's to
+name; this change adds none.
+
+**What health and status show.** Health: `mainBaseUsdt` (effective first buy
+for new cycles), `mainBaseOverride` (the local field as loaded),
+`mainCycleBaseUsdt` (first buy of the open cycle, null when flat) and
+`r3EntryEnabled`. Status log: `R3 OFF (no new entries)` in the sizing line and
+`Ladder first buy: $350.00 for new cycles | open cycle keeps $800.00 until
+flat`. The watchdog raises `portfolio_config_restart_required`, and Discord
+resume is refused, while the running owner has not loaded the edited config.
+
+**Forward registration.** SA01's October 25 prospective record is broken for
+the ladder and R3 from the deployment time. Recorded in
+`research-inputs/portfolio-selection-sa01-change-2026-12-18.json`; the frozen
+card and its sealed registration are untouched. The deployment time must be
+filled in there once known.
+
+**Verification, all offline:** `scripts/portfolio-ladder-size-r3-tests.ts`,
+twelve cases: a new cycle at $350 then $472.50; an $800 cycle kept on its
+schedule under a $350 setting with and without restarts in the middle, giving
+identical sizes, and the next cycle at $350; the rollback mirror; the boundary
+refusing an off-schedule rung or an unknown first buy; unknown values blocking
+new risk; the unchanged hash pin refusing a wrong hash; R3 sealed as
+`source_disabled` and never retried; flag absent behaving as today; an open R3
+position closed by its unchanged timeout; a pre-switch R3 reservation released;
+status and watchdog output. Also passing: write recovery, execution, brackets,
+main runtime, main policy, add latency, feed health, fill summary, setup
+runtime, lifecycle, foundation, sizing, shared account, slow loop, protection,
+Commander/status, latency, overlap exits, remaining sources, structural
+restart and the Bybit order and integration suites; both typechecks and the
+build. The local read-only watchdog pass runs and reports only stale collector
+inputs, as expected on a synced copy.
+
+**Not tested:** nothing ran against Bybit. The forward replay tooling was not
+changed or rerun for the new settings. The $350 economics are Astra's replay,
+not re-derived here.
+
+### Cutover for the first buy and R3
+
+Only the operator runs this on the VPS. Never `pm2 restart all`; do not start a
+retired owner. Paste one block at a time.
+
+1. See what is coming, then pull and build. Nothing changes in the running
+   owner until block 4.
+
+```bash
+cd /opt/bybit-rev
+git fetch origin
+git log --oneline HEAD..origin/main
+```
+
+```bash
+git pull --ff-only
+npm run build
+npx tsc -p tsconfig.vps.json --noEmit --pretty false
+git log --oneline -1
+```
+
+2. Pre-restart checks, read-only. Go on only with kill timeout 120000 or more,
+   a health age under 60 seconds, `recovery` null, the three counters at 0,
+   every pending row resting, and no timeout due in the next ten minutes.
+
+```bash
+pm2 jlist | jq '.[] | select(.name=="hype-portfolio-live") | {status:.pm2_env.status, kill_timeout:.pm2_env.kill_timeout}'
+jq '{ageSec:((now*1000-.writtenAt)/1000|floor), status, error, recovery, pendingMutations:.monitor.pendingMutations, activeExits:.monitor.activeExits, reservations:.monitor.reservations, pending:[.pending[]|{owner,reason,resting}]}' data/HYPEUSDT_portfolio_health.json
+pm2 logs hype-portfolio-live --lines 60 --nostream | grep -i "timeout due" | tail -4
+```
+
+3. Pause, back up the armed config and set only the two fields. The block stops
+   at the first failed check and leaves the config untouched.
+
+```bash
+test -e portfolio-pause && echo "ALREADY PAUSED - skip block 6" || { touch portfolio-pause; echo "paused by this deploy"; }
+```
+
+```bash
+(
+set -euo pipefail
+cd /opt/bybit-rev
+test -f portfolio-pause
+jq -e '.expectedAccountUid == "555249668" and .exchangeLeverage == 25 and .enabled == true and .mode == "live" and .entryEnabled == true' portfolio-live-config.json >/dev/null
+cp portfolio-live-config.json "$HOME/portfolio-live-config.pre-350.$(date -u +%Y%m%dT%H%M%SZ).json"
+TMP="$(mktemp ./portfolio-live-config.json.XXXXXX)"
+jq '.mainBaseUsdt = 350 | .r3EntryEnabled = false' portfolio-live-config.json > "$TMP"
+mv -- "$TMP" portfolio-live-config.json
+jq '{mainBaseUsdt, r3EntryEnabled, sizingProfile, enabled, mode, entryEnabled, mainConfigSha256}' portfolio-live-config.json
+)
+```
+
+4. Restart the owner only and wait for the new process. The block waits up to
+   five minutes by itself, then prints.
+
+```bash
+T0=$(date +%s%3N)
+pm2 restart hype-portfolio-live
+for i in $(seq 1 60); do jq -e --argjson t "$T0" '.processStartedAt > $t and .status == "healthy" and (now*1000 - .writtenAt) < 60000' data/HYPEUSDT_portfolio_health.json >/dev/null 2>&1 && break; sleep 5; done
+jq '{started:(.processStartedAt/1000|floor|todate), ageSec:((now*1000-.writtenAt)/1000|floor), status, error, recovery, entryEnabled, mainBaseUsdt, mainBaseOverride, mainCycleBaseUsdt, r3EntryEnabled, sizingProfile, owners:(.owners|map_values({side,qty})), pending:[.pending[]|{owner,reason,resting}]}' data/HYPEUSDT_portfolio_health.json
+```
+
+   Expect a start time of a few minutes ago, `status` healthy, `recovery` null,
+   `mainBaseUsdt` 350, `mainBaseOverride` 350, `r3EntryEnabled` false, the same
+   `sizingProfile` as before and positions matching Bybit. `mainCycleBaseUsdt`
+   is 800 while the present cycle is open and null when the ladder is flat. If
+   `error` is `main_base_invalid` or `r3_entry_flag_invalid`, or the log says
+   "portfolio account lock unavailable", stop: keep the pause, remove no lock
+   file and use the rollback below.
+
+5. Watchdog and Commander, so both read the new settings.
+
+```bash
+npm run watchdog -- --once --dry-run
+pm2 restart hype-health-watchdog
+pm2 restart commander
+pm2 logs hype-portfolio-live --lines 200 --nostream | grep -E "New-entry sizing|Ladder first buy|Ladder [0-9]+/11|Controls:" | tail -4
+```
+
+   Expect `"incidents": []`, `R3 OFF (no new entries)` and `Ladder first buy:
+   $350.00 for new cycles`.
+
+6. Unpause (skip if block 3 said ALREADY PAUSED), then confirm.
+
+```bash
+rm portfolio-pause
+```
+
+```bash
+sleep 60; jq '{ageSec:((now*1000-.writtenAt)/1000|floor), status, error, recovery, entryEnabled, mainBaseUsdt, r3EntryEnabled}' data/HYPEUSDT_portfolio_health.json; pm2 ls --no-color
+```
+
+   The first buy of the next ladder cycle should post in Discord as
+   `open: rung 1/11` for about $350 of HYPE. No `pm2 save` is needed.
+
+**Rollback.** No code rollback is needed; absent fields mean the previous
+behaviour. Pause as in block 3, then:
+
+```bash
+(
+set -euo pipefail
+cd /opt/bybit-rev
+test -f portfolio-pause
+cp portfolio-live-config.json "$HOME/portfolio-live-config.pre-rollback.$(date -u +%Y%m%dT%H%M%SZ).json"
+TMP="$(mktemp ./portfolio-live-config.json.XXXXXX)"
+jq 'del(.mainBaseUsdt, .r3EntryEnabled)' portfolio-live-config.json > "$TMP"
+mv -- "$TMP" portfolio-live-config.json
+jq '{mainBaseUsdt, r3EntryEnabled, sizingProfile, enabled, mode, entryEnabled}' portfolio-live-config.json
+)
+```
+
+Then repeat blocks 4 to 6. Expect `mainBaseUsdt` 800, `mainBaseOverride` null
+and `r3EntryEnabled` true. A cycle opened at $350 keeps the $350 schedule until
+it is flat. R3 signals missed while it was off are not submitted.
+
+## December 18 execution-review corrections — operator confirmed deployed
+
+**Status — deployed December 18 at 15:52 UTC.** The operator's pasted
+transcript shows the VPS fast-forwarded from `ae801bc` to `148ee10`, a clean
+build and production typecheck, and the pre-restart checks passing on the first
+read (healthy, no recovery, nothing in flight, ladder TP resting, kill timeout
+120s). A second read seconds later showed the timing state `candle_settling`.
+With entries paused, `hype-portfolio-live` was restarted; its health file then
+showed a new start time of 15:52:28 UTC, healthy, no recovery, the ladder TP
+verified resting and the ladder at 8 of 11 rungs. The watchdog's read-only pass
+returned no incidents and it was restarted; the pause was removed. One read a
+minute after unpausing showed `minute_feed_gap`; the next two were healthy.
+
+**Not yet observed live:** none of the corrected paths has been seen to run on
+Bybit. The first ladder entry notice reading `open: rung N/11`, or a refusal
+with `main_target_preempts_add`, `main_shared_capital` or
+`exchange_write_refused_locally`, would be the first evidence.
 
 **Source:** Astra's December 18 engineering review of the live owner. The
 operator asked Claude to fix its first five items and to add the rung number to
 the ladder's Discord entry notice. The review's later items (ledger copying,
 final freshness before send, minute-rollover capital, slot ownership, worker
 restart, receipt clock tolerance) are not started. No signal, size, threshold or
-five-second evidence limit changes. Astra has not reviewed this code.
+five-second evidence limit changes. Astra had not reviewed this code when it
+was deployed.
 
 **1. A failed TP cancellation could freeze the whole book.** A cancel request
 that errored left the order marked "cancel requested" but still live. Such an
@@ -101,13 +329,13 @@ ever, because "not found" is deliberately not terminal. That is the same freeze
 by another route and needs a design decision on venue history lag, not a quick
 patch. The synced ledger shows no such case so far.
 
-**Deployment, when the operator asks:** restart `hype-portfolio-live` and
-`hype-health-watchdog` as separate steps after build and preflight, per
-[PM2 operations](pm2-vps.md). The ledger gains one optional field, `unsentAt`,
-written only when a write is refused locally; an older build reads such a
-ledger but would treat a refused maker TP as a failed PostOnly attempt.
-`src/bot/portfolio-live.ts` also carries other uncommitted local work; this
-correction's part of that file is three lines.
+**Deployment record:** see Status above. `hype-portfolio-live` and
+`hype-health-watchdog` were restarted as separate steps after build and
+preflight, per [PM2 operations](pm2-vps.md). The ledger gains one optional
+field, `unsentAt`, written only when a write is refused locally; an older build
+reads such a ledger but would treat a refused maker TP as a failed PostOnly
+attempt. Commit `148ee10` contains only this correction; other local work in
+`src/bot/portfolio-live.ts` is not part of it and was not deployed with it.
 
 ## December 18 ladder-add correction — operator confirmed deployed
 

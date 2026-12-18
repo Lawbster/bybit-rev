@@ -50,10 +50,14 @@ export class PortfolioSetupRuntime {
   private lastTickAt = -1;
   constructor(readonly execution: PortfolioExecutionCoordinator, private readonly feed: SetupFeedPort,
     private readonly options: { entriesAllowed: () => boolean; feeRate: number; clock?: () => number; diagnostic?: RuntimeDiagnostic;
-      main?: Pick<PortfolioMainRuntime, 'maintain'>; sizingProfile?: import('./sizing').SizingProfile }) {
+      main?: Pick<PortfolioMainRuntime, 'maintain'>; sizingProfile?: import('./sizing').SizingProfile;
+      /** Sources whose NEW entries the operator switched off. Their signals are
+       * still observed and sealed; open positions keep every exit. */
+      disabledSources?: readonly import('./contract').SetupSource[] }) {
     if (!Number.isFinite(options.feeRate) || options.feeRate < 0) throw new Error('invalid setup runtime fee');
   }
   private now(): number { const at = (this.options.clock ?? Date.now)(); epoch(at); return at; }
+  private disabled(source: string): boolean { return !!this.options.disabledSources?.some(s => s === source); }
   private async maintain(): Promise<void> {
     // When composed with main, process its receipt consequences and pending S/R
     // actions too. Never reprice its TP ahead of its unimplemented exit priority.
@@ -91,6 +95,15 @@ export class PortfolioSetupRuntime {
     if (!this.options.entriesAllowed()) for (const r of Object.values(draft.reservations)) {
       if (r.owner !== 'main' && !Object.values(draft.orders).some(i => i.kind === 'open' && i.lotId === r.id)) {
         cancelUnsubmittedReservation(draft, r.id, now, 'paused'); paused.push(r.id);
+      }
+    }
+    // A reservation made before its source was switched off is released the
+    // same durable way, only while it is provably unsubmitted. A submitted or
+    // unknown entry stays owned until its receipts.
+    for (const r of Object.values(draft.reservations)) {
+      if (r.owner !== 'main' && this.disabled(r.source)
+        && !Object.values(draft.orders).some(i => i.kind === 'open' && i.lotId === r.id)) {
+        cancelUnsubmittedReservation(draft, r.id, now, 'source_disabled'); paused.push(r.id);
       }
     }
     if (result.changed.length || expired.length || paused.length)
@@ -147,7 +160,7 @@ export class PortfolioSetupRuntime {
     const equity = closedMinuteEquity(draft, evidence.decisionCash!, value.price, now);
     const result = sealEntryPoll(draft, value.poll, { ...value.price, equity,
       equityKnownAt: evidence.decisionCash!.observedAt, feeRate: this.options.feeRate,
-      sizingProfile: this.options.sizingProfile,
+      sizingProfile: this.options.sizingProfile, disabledSources: this.options.disabledSources,
       entriesBlocked: !this.options.entriesAllowed() });
     if (result.status === 'sealed') this.execution.store.transaction(s => { Object.assign(s, draft); });
     report.entryStatus = result.status; report.decisions = result.decisions;
@@ -169,7 +182,8 @@ export class PortfolioSetupRuntime {
         if (Object.values(this.execution.store.snapshot.orders).some(i => i.kind === 'open' && i.lotId === r.id)) continue;
         if (this.now() < r.eligibleAt) continue;
         await this.serviceExits(report); // A slow preceding request can make exits due.
-        if (!this.execution.store.snapshot.reservations[r.id] || !this.options.entriesAllowed()) continue;
+        if (!this.execution.store.snapshot.reservations[r.id] || !this.options.entriesAllowed()
+          || this.disabled(r.source)) continue;
         const result = await this.execution.open(r.id);
         report.submissions.push({ id: r.id, result });
         if (result.state === 'pending') break;

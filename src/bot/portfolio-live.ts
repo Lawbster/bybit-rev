@@ -10,7 +10,7 @@ import { atomicSfpJson } from './sfp-state';
 import { LadderAlerter } from './ladder-alerter';
 import { PortfolioExecutionCoordinator } from './portfolio/execution-coordinator';
 import { BybitPortfolioPort, assertLegacyWritersStopped } from './portfolio/live-port';
-import { loadPortfolioConfig, portfolioMainConfigHash } from './portfolio/live-config';
+import { loadPortfolioConfig, assertMainConfigPinned } from './portfolio/live-config';
 import { installMainControl } from './portfolio/main-control-state';
 import { PortfolioMainRuntime } from './portfolio/main-runtime';
 import { PortfolioMainDriver } from './portfolio/main-driver';
@@ -27,7 +27,8 @@ import { overextendedContextStatus } from './portfolio/main-policy';
 import { portfolioFillSummaries, portfolioFillFields, portfolioFillTitle } from './portfolio/fill-summary';
 import { portfolioPendingRows } from './portfolio/health';
 import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
-import { BASE_SIZING, sizingProfile, sizingTickets } from './portfolio/sizing';
+import { BASE_SIZING, sizingProfile, sizingTickets, effectiveMainBase, effectiveR3Entry } from './portfolio/sizing';
+import { mainCycleBase } from './portfolio/main-inventory';
 import { PublicReadBackoff } from './portfolio/public-read-backoff';
 
 const hash = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -35,7 +36,11 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
   if (args.some(a => !['--once', '--preflight', '--initialize-flat'].includes(a) && !a.startsWith('--config='))) throw new Error('unknown portfolio option');
   const config = loadPortfolioConfig(args.find(a => a.startsWith('--config='))?.slice(9));
   const profile = sizingProfile(config.sizingProfile);
-  if (portfolioMainConfigHash(config.mainConfig) !== config.mainConfigSha256) throw new Error('main config changed; reconcile frozen portfolio basis');
+  assertMainConfigPinned(config);
+  // Owner-local settings on top of the pinned ladder config. Null means an
+  // unknown value: it blocks new risk below and never the servicing of old inventory.
+  const fileMainConfig = loadBotConfig(config.mainConfig);
+  const mainBase = effectiveMainBase(config.mainBaseUsdt, fileMainConfig.basePositionUsdt), r3Entry = effectiveR3Entry(config.r3EntryEnabled);
   if (!process.env.BYBIT_API_KEY || !process.env.BYBIT_API_SECRET) throw new Error('main account credentials missing');
   const client = new RestClientV5({ key: process.env.BYBIT_API_KEY, secret: process.env.BYBIT_API_SECRET,
     keepAlive: true, parseAPIRateLimits: true }, { timeout: 8000 });
@@ -49,6 +54,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       longQty: snapshot.longQty, shortQty: snapshot.shortQty, openOrders: snapshot.openLinks.length,
       nativeProtection: snapshot.nativeProtection, enabled: config.enabled, mode: config.mode, entryEnabled: config.entryEnabled,
       sizingProfile: profile, sizingValid: profile !== null, tickets: profile ? sizingTickets(profile) : null,
+      mainBaseUsdt: mainBase, r3EntryEnabled: r3Entry,
       bootstrapPresent: fs.existsSync(config.bootstrap), bootstrapHashMatches: fs.existsSync(config.bootstrap) && hash(config.bootstrap) === config.bootstrapSha256,
       readyToArm: false }, null, 2)); return;
   }
@@ -56,7 +62,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
   assertLegacyWritersStopped();
   if (config.mode === 'observe' && (snapshot.longQty || snapshot.shortQty || snapshot.openLinks.length || snapshot.nativeProtection))
     throw new Error('observe mode requires flat account; use live mode to manage existing portfolio inventory');
-  const entriesAllowed = () => profile !== null && config.mode === 'live' && config.entryEnabled && !fs.existsSync('portfolio-pause');
+  const entriesAllowed = () => profile !== null && mainBase !== null && r3Entry !== null && config.mode === 'live' && config.entryEnabled && !fs.existsSync('portfolio-pause');
   const fatal = installFatalDiagnostics('hype-portfolio-live', config.logDir), processStartedAt = Date.now();
   const logDiagnostic = createRuntimeDiagnostics('hype-portfolio-live');
   const alerts = new LadderAlerter('HYPEUSDT');
@@ -77,7 +83,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       execution.store.transaction(s => installMainControl(s, legacy, Date.now()));
     }
     if (hash(config.bootstrap) !== config.bootstrapSha256) throw new Error('bootstrap hash mismatch');
-    const mainConfig = loadBotConfig(config.mainConfig);
+    const mainConfig = { ...fileMainConfig, basePositionUsdt: mainBase ?? fileMainConfig.basePositionUsdt };
     worker = new PortfolioFeedWorker({ bootstrap: config.bootstrap, sha256: config.bootstrapSha256, dataDir: config.dataDir }, logDiagnostic);
     const feed = worker;
     const latest = (at: number) => { const v = feed.latest(at); return v.ready ? v.value : null; };
@@ -112,7 +118,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
     const main = new PortfolioMainRuntime(execution, mainConfig);
     const driver = new PortfolioMainDriver(main, mainConfig, mainFeed, { entriesAllowed, diagnostic: logDiagnostic });
     const setups = new PortfolioSetupRuntime(execution, feed, { entriesAllowed, feeRate: .00055, main, diagnostic: logDiagnostic,
-      sizingProfile: profile ?? BASE_SIZING });
+      sizingProfile: profile ?? BASE_SIZING, disabledSources: r3Entry === false ? ['R3'] : [] });
     const runtime = new PortfolioRuntime(execution, driver, setups);
     const noticeFile = config.stateFile + '.notified.json', fundingFile = config.stateFile + '.funding.json';
     const notified: Record<string, true> = fs.existsSync(noticeFile) ? JSON.parse(fs.readFileSync(noticeFile, 'utf8')) : {};
@@ -184,7 +190,8 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
         for (const key of entryContext.missing) if (!missingMain.includes(key)) missingMain.push(key);
       const degradation = issueTracker.update(classifyPortfolioIssue({ feed: diagnostic, missingMain,
         high: mainContext.high,
-        error: error ?? (profile === null ? 'sizing_profile_invalid' : null), recovery: s.recovery, executionIssue: execution.lastIssue ?? report?.setups.executionIssue ?? null,
+        error: error ?? (profile === null ? 'sizing_profile_invalid' : mainBase === null ? 'main_base_invalid'
+          : r3Entry === null ? 'r3_entry_flag_invalid' : null), recovery: s.recovery, executionIssue: execution.lastIssue ?? report?.setups.executionIssue ?? null,
         indicatorError: report?.setups.indicatorError ?? null }), at);
       const issue = degradation.reason;
       // Pure projection; a display failure must not interrupt order servicing.
@@ -193,6 +200,9 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
         pauseRequested: fs.existsSync('portfolio-pause'), flattenRequested: fs.existsSync('portfolio-flatten'),
       }, execution.lastIssue); }
       catch (e) { reportDiagnostic(logDiagnostic, 'status_projection', e); }
+      // First buy of the ladder cycle that is open now; a display failure must not interrupt servicing.
+      let cycleBase: number | null = null;
+      try { cycleBase = mainCycleBase(s); } catch (e) { reportDiagnostic(logDiagnostic, 'main_cycle_base', e); }
       const measuredAt = Date.now(), tickMs = measuredAt - started;
       const performance = { ...latencyTracker.update(tickMs, exitLatenessMs(s, measuredAt, started), measuredAt),
         addExpiry: addExpiryTracker.update(report?.add, measuredAt),
@@ -200,6 +210,9 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       const health = { version: 1, policy: PORTFOLIO_POLICY, uid: s.uid, processStartedAt, writtenAt: Date.now(),
         enabled: config.enabled, mode: config.mode, configuredEntryEnabled: config.entryEnabled,
         sizingProfile: profile, tickets: profile ? sizingTickets(profile) : null,
+        // Effective owner-local settings. The override is published as written so
+        // the watchdog can tell a config edit that this process has not loaded.
+        mainBaseUsdt: mainBase, mainBaseOverride: config.mainBaseUsdt ?? null, mainCycleBaseUsdt: cycleBase, r3EntryEnabled: r3Entry,
         entryEnabled: entriesAllowed(), status: issue ? 'degraded' : 'healthy', error: issue,
         degradedSince: degradation.degradedSince, degradation,
         reconciliation: observed ? { at: observed.observedAt, longQty: observed.longQty, shortQty: observed.shortQty,

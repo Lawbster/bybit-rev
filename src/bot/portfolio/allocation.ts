@@ -15,7 +15,9 @@ export interface Reservation extends CapitalRequest {
 }
 export interface Decision {
   id: string; source: SetupSource; at: number;
-  reason: 'accepted' | 'source_occupied' | 'slots_occupied' | 'shared_capital' | 'entries_blocked';
+  /** source_disabled: the signal was observed and sealed, but the operator has
+   * switched new entries for that source off. Never retried later. */
+  reason: 'accepted' | 'source_occupied' | 'slots_occupied' | 'shared_capital' | 'entries_blocked' | 'source_disabled';
   reservation?: Reservation;
 }
 
@@ -63,7 +65,11 @@ export function allocateGroup(args: {
   feeRate: number; occupied: readonly Occupancy[]; pending: readonly Reservation[];
   signals: readonly PortfolioSignal[]; entriesBlocked?: boolean;
   sizingProfile?: SizingProfile;
+  /** Sources whose NEW entries are switched off. Their signals are still
+   * recorded, take no slot or capital, and displace nothing else. */
+  disabledSources?: readonly SetupSource[];
 }): Decision[] {
+  for (const s of args.disabledSources ?? []) if (!(s in TERMS)) throw new Error('invalid disabled source');
   const profile = sizingProfile(args.sizingProfile);
   if (profile === null) throw new Error('invalid sizing profile');
   epoch(args.at); epoch(args.priceKnownAt); positive(args.price, 'known price');
@@ -87,6 +93,7 @@ export function allocateGroup(args: {
   return [...args.signals].sort((a, b) => a.id.localeCompare(b.id)).map(s => {
     const base = { id: s.id, source: s.source, at: args.at };
     if (args.entriesBlocked) return { ...base, reason: 'entries_blocked' };
+    if (args.disabledSources?.includes(s.source)) return { ...base, reason: 'source_disabled' };
     if (sources.has(s.source)) return { ...base, reason: 'source_occupied' };
     const selected: Owner | undefined = s.source === 'R3' ? 'R3'
       : (['setup0', 'setup1', 'setup2'] as const).find(o => !claimed.has(o));

@@ -46,6 +46,8 @@ export interface DecisionMark {
   /** End of the last fully completed minute used to mark every owned lot. */
   markedThrough: number; feeRate: number; entriesBlocked?: boolean;
   sizingProfile?: import('./sizing').SizingProfile;
+  /** New entries switched off per source: observed, sealed, never reserved. */
+  disabledSources?: readonly SetupSource[];
 }
 export interface EntryScheduleResult {
   status: 'outside_window' | 'already_sealed' | 'awaiting_receipt' | 'sealed'; decisions: Decision[];

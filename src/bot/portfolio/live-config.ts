@@ -10,6 +10,11 @@ export interface PortfolioLiveConfig {
   pollIntervalMs: number;
   /** Unknown value blocks new risk, but must not prevent servicing old inventory. */
   sizingProfile?: string;
+  /** Ladder first buy for NEW cycles (a frozen schedule in sizing.ts). Absent
+   * means the pinned main config's value. An open cycle keeps its own. */
+  mainBaseUsdt?: number;
+  /** false blocks NEW R3 entries; absent means enabled. Exits are unaffected. */
+  r3EntryEnabled?: boolean;
 }
 export function loadPortfolioConfig(file = 'portfolio-live-config.json'): PortfolioLiveConfig {
   const c: PortfolioLiveConfig = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -26,6 +31,10 @@ export function loadPortfolioConfig(file = 'portfolio-live-config.json'): Portfo
 /** JSON content pin: unaffected by checkout CRLF conversion or indentation. */
 export function portfolioMainConfigHash(file: string): string {
   return createHash('sha256').update(JSON.stringify(JSON.parse(fs.readFileSync(file, 'utf8')))).digest('hex');
+}
+/** The ladder config that is loaded must be the one the operator pinned. */
+export function assertMainConfigPinned(c: Pick<PortfolioLiveConfig, 'mainConfig' | 'mainConfigSha256'>): void {
+  if (portfolioMainConfigHash(c.mainConfig) !== c.mainConfigSha256) throw new Error('main config changed; reconcile frozen portfolio basis');
 }
 /** Old owners must not start after the explicit portfolio takeover switch. */
 export function assertLegacyOwnerAllowed(): void {

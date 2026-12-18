@@ -11,7 +11,8 @@ import { admission } from './capital';
 import { epoch, MINUTE, positive } from './contract';
 import { decisionHeldMargin, type PortfolioLedger } from './ledger';
 import { validateReservation, type Reservation } from './allocation';
-import { ownedMainPositions } from './main-inventory';
+import { mainCycleBase, ownedMainPositions } from './main-inventory';
+import { MAIN_BASES, MAIN_SCALE } from './sizing';
 export { ownedMainPositions } from './main-inventory';
 
 export function mainInventoryKey(s: PortfolioLedger): string {
@@ -60,8 +61,12 @@ export function reserveApprovedMainAdd(s: PortfolioLedger, a: ApprovedMainAdd): 
     throw new Error('main add ID already consumed or invalid');
   const positions = ownedMainPositions(s);
   if (a.expectedInventory !== mainInventoryKey(s)) throw new Error('main inventory changed since gate decision');
-  if (a.level !== positions.length || a.level < 0 || a.level >= 11
-    || Math.abs(a.notional - calcAddSize(a.level, 800, 1.35)) > 1e-8) throw new Error('main rung/sizing differs from frozen contract');
+  // A rung must sit on the schedule its cycle opened with. Only the first rung
+  // of a flat ladder may choose between the frozen first buys.
+  const cycle = mainCycleBase(s), bases = cycle === null ? MAIN_BASES : [cycle];
+  if (a.level !== positions.length || a.level < 0 || a.level >= 11 || (cycle === null) !== (a.level === 0)
+    || !bases.some(base => Math.abs(a.notional - calcAddSize(a.level, base, MAIN_SCALE)) <= 1e-8))
+    throw new Error('main rung/sizing differs from frozen contract');
   if (!a.gatesApproved || a.entriesPaused || s.recovery
     || mainControlBlocksAdd(s, a.at)
     || (s.exitRequests?.main && s.exitRequests.main.completedAt === undefined)

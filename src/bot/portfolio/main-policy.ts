@@ -13,6 +13,8 @@ import { evaluateTimeStop, TIME_STOP_RESEARCH_PARAMS } from '../time-stop';
 import { canExecuteSRPartialAction, evaluateSRShadowCandidates, type SRShadowDecision } from '../sr-shadow';
 import type { MainCloseTerms, MainPartialAction } from './main-control-state';
 import { ownedMainPositions, mainInventoryKey } from './main-bridge';
+import { mainCycleBase } from './main-inventory';
+import { MAIN_BASES, MAIN_SCALE } from './sizing';
 import type { PortfolioLedger } from './ledger';
 import { epoch, MINUTE as M } from './contract';
 
@@ -61,7 +63,7 @@ export function mainCandles(x: MainCandleInput | null, tf: number, count: number
 export function validateMainPolicyConfig(c: BotConfig): void {
   validateAggressive10Basis(c);
   if (!c.aggressive10?.enabled || c.timeStop?.mode !== 'live' || c.hedge.enabled || c.maxDrawdownPct !== 0
-    || !c.makerTp?.enabled || c.maxPositions !== 11 || c.basePositionUsdt !== 800 || c.addScaleFactor !== 1.35
+    || !c.makerTp?.enabled || c.maxPositions !== 11 || !MAIN_BASES.includes(c.basePositionUsdt) || c.addScaleFactor !== MAIN_SCALE
     || (c.scorePartialFlatten?.enabled && !c.scorePartialFlatten.shadowOnly)
     || c.pullbackExitAction?.enabled || c.pullbackAction?.enabled || c.srLevels?.enabled)
     throw new Error('unsupported main policy; requires frozen portfolio Agg10 actions');
@@ -180,8 +182,13 @@ export interface MainAddDecision { approved: boolean; reasons: string[]; timeGat
   entryContext?: ReturnType<typeof overextendedContextStatus> }
 export function evaluateMainAdd(s: PortfolioLedger, c: BotConfig, x: MainPolicyInputs, now: number, paused: boolean): MainAddDecision {
   const m = s.mainControl!, p = ownedMainPositions(s), reasons: string[] = [];
+  // An open cycle keeps the first buy it opened with until it is flat. The
+  // configured first buy sizes the first rung of the NEXT cycle only, so one
+  // cycle never mixes two schedules, before or after a restart.
+  let base = c.basePositionUsdt;
+  try { base = mainCycleBase(s) ?? c.basePositionUsdt; } catch { reasons.push('main_cycle_size_unknown'); }
   const out: MainAddDecision = { approved: false, reasons, timeGateOk: false, priceDropOk: false,
-    level: p.length, notional: calcAddSize(p.length, c.basePositionUsdt, c.addScaleFactor) };
+    level: p.length, notional: calcAddSize(p.length, base, c.addScaleFactor) };
   if (paused) reasons.push('paused');
   if (s.recovery || m.memory.recoveryMode) reasons.push('recovery');
   if (m.closeTerms || (m.partial && m.partial.completedAt === undefined)) reasons.push('main_action_pending');

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { loadPortfolioConfig } from './live-config';
 import { PORTFOLIO_POLICY } from './contract';
-import { sizingProfile } from './sizing';
+import { sizingProfile, effectiveR3Entry } from './sizing';
 import { ACCOUNT_MAX_AGE, HEALTH_MAX_AGE, formatPortfolioStatus, fresh, type StatusHealth } from './status';
 
 export const PORTFOLIO_HELP = [
@@ -64,6 +64,10 @@ export function handlePortfolioCommand(content: string, commandAt: number, root 
     const h = readHealth(path.resolve(root, config.healthFile));
     if (sizingProfile(config.sizingProfile) === null || sizingProfile(h.sizingProfile) !== sizingProfile(config.sizingProfile))
       throw new Error('config not loaded: sizing profile mismatch/invalid');
+    if ((h.mainBaseOverride ?? null) !== (config.mainBaseUsdt ?? null) || h.mainBaseUsdt === null
+      || effectiveR3Entry(config.r3EntryEnabled) === null
+      || effectiveR3Entry(h.r3EntryEnabled ?? undefined) !== effectiveR3Entry(config.r3EntryEnabled))
+      throw new Error('config not loaded: ladder first buy or R3 switch mismatch/invalid');
     if (!fresh(h.writtenAt, now, HEALTH_MAX_AGE) || !fresh(h.reconciliation?.at, now, ACCOUNT_MAX_AGE))
       throw new Error('health/account evidence stale');
     if (h.enabled !== true || h.mode !== 'live' || h.configuredEntryEnabled !== true || h.status !== 'healthy'

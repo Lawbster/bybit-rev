@@ -10,6 +10,18 @@ One account. One trading service. Seven rule sets.
 
 **AA01 sizing loaded — confirmed by the operator's October 25 health paste.** `AA01-PA07-3x-L2-R5-2x-others-1.3x-v1` is also present in the October 27 08:32:35 UTC synced snapshot: entries armed but **degraded by a candle gap**, all owners flat, no pending work/recovery, equity/free **$23,296.70**. This is dated evidence; check `-status` for current enablement. Existing positions, submitted orders and protection retain their original quantities. Both older profiles remain supported, and an absent field still means baseline `HS01-base-v1`. [Verification and limits](portfolio-adx-sizing-2026-10-25.md); [cutover/rollback](portfolio-live.md#october-25-adx-sizing).
 
+**December 18 decision — ladder first buy $350, R3 entries off: built locally, not deployed.** The tables and figures below still describe what is live. Once the operator sets the two local fields and restarts, new ladder cycles start at **$350** on the same 1.35 schedule (eleven rungs **$26,144** instead of $59,757) and the MACD R3 short takes **no new entries**; its open position, if any, keeps its indicator exit and 12-hour timeout. **A ladder cycle that is open at the change keeps its $800 schedule until it is flat.** The other five tickets, every gate and every exit are unchanged.
+
+| After the change | Now | Then |
+|---|---:|---:|
+| Ladder, eleven rungs at cost | $59,757 | $26,144 nominal; **$32,932** was the highest in the $350 replay, after partial exits and re-buys |
+| MACD short, R3 | $13,000 | Off for new entries |
+| Gross exposure at every maximum | $119,424 | $72,811 nominal; about $79,599 with the replay's highest ladder cost |
+| Internal capital estimate | $22,464 | $16,723 nominal; $17,002 with the replay's highest ladder cost |
+| Ladder −14% emergency rule, in dollars on a full ladder | $8,366 | $3,660 nominal; $4,610 on the replay's highest ladder cost |
+
+The −14% rule is still a price loss on ladder inventory, not an account-loss ceiling. In Astra's replay from flat with $18,055.60, the worst fall at $350 with R3 off used 39.41% of starting cash at normal fills and 42–43% with worse fills. A smaller ladder frees capital, so more setup entries are admitted than before; that replay includes it. Evidence: Astra's $350 replay, `research/astra-6.3-portfolio-350-findings-2026-12-18.md` in the local research library. [Settings, open-cycle rule and cutover](portfolio-live.md#december-18-ladder-first-buy-350-and-r3-entries-off--built-locally-not-deployed).
+
 | Allocation | Baseline | Selected new-entry ticket |
 |---|---:|---:|
 | Ladder | $800 first buy → $59,757 at 11 rungs | Unchanged |
@@ -37,6 +49,8 @@ The VPS overrides `portfolio-live-config.json` to enabled/live/entries-on; repos
 Choose a setup. Sizes below show **AA01 / original baseline** for comparison; the deposit does not increase tickets. All use the same account and service. Times are UTC; decisions use published, completed candles.
 
 ### Ladder
+
+**Pending, not deployed:** first buy $350 for new cycles. Rungs would be $350, $473, $638, $861, $1,163, $1,569, $2,119, $2,860, $3,861, $5,213 and $7,037, for $26,144 in total; a cycle already open keeps the $800 schedule below until it is flat.
 
 **Long · $800 base × 1.35 · up to 11 rungs · Aggressive10 profile.** Buy repeatedly when the gates permit; no positive SFP or support-bounce signal is needed.
 
@@ -93,7 +107,7 @@ Average entry and TP update with inventory. TP is a quantity-owned post-only mak
 
 **December 18 add correction — operator confirmed deployed:** on December 17–18 the owner refused every approved add as expired and the ladder stayed at one rung, because two consecutive account reads could not fit the five-second limit at the venue's current speed. The fix makes the last check before sending run the complete decision again (pause, exits, every buy gate, price and cash) on the submission's own account read, and stops repeating an identical read directly after the approval. The five-second limit, sizes, signals and targets are unchanged. The operator deployed it on December 18 at about 11:53 UTC and reported the ladder's first add shortly afterwards. This is operator-reported: the new-build health marker and the add's timing have not yet been checked against synced logs. [Evidence, tests and deployment record](portfolio-live.md#december-18-ladder-add-correction--operator-confirmed-deployed).
 
-**December 18 review corrections — built locally, not deployed:** four fixes on the ladder's order path, from Astra's engineering review. The ladder no longer buys a rung when price has reached its profit target while the TP is briefly off the book; it takes the profit instead. An add that shared capital would refuse is refused before the TP is cancelled, not after. A TP cancellation that failed is completed on the next pass instead of stopping account reads and every strategy's exits. An order refused by a local check before it was sent is closed instead of being waited on for ever. Signals, sizes, targets and the five-second limits are unchanged. Until deployed, the live owner still has all four defects. [Details and tests](portfolio-live.md#december-18-execution-review-corrections--built-locally-not-deployed).
+**December 18 review corrections — operator confirmed deployed:** four fixes on the ladder's order path, from Astra's engineering review. The ladder no longer buys a rung when price has reached its profit target while the TP is briefly off the book; it takes the profit instead. An add that shared capital would refuse is refused before the TP is cancelled, not after. A TP cancellation that failed is completed on the next pass instead of stopping account reads and every strategy's exits. An order refused by a local check before it was sent is closed instead of being waited on for ever. Signals, sizes, targets and the five-second limits are unchanged. The operator deployed them on December 18 at 15:52 UTC; none of the four paths has yet been observed running on Bybit. [Details, tests and deployment record](portfolio-live.md#december-18-execution-review-corrections--operator-confirmed-deployed).
 
 The partial uses 30m pivots, four bars each side, 14-day memory, 0.45% clustering and at least two touches. Deteriorating pulse means any of: average available HYPE 4h OI change ≤−0.25%; Binance 4h buy/sell volume ratio ≤0.98; BTC 4h return ≤−0.25%; or negative HYPE funding together with OI average ≤0% or Binance ratio ≤1.05. Its 60m cooldown limits partials, not ordinary adds.
 
@@ -148,6 +162,8 @@ An existing SF08 trade, all three slots occupied, shared-capital limits, crossed
 **October 13 restart correction — deployment unconfirmed:** reconstruct historical structure with the collector's original publication times, while still requiring the worker to have received all inputs before the entry boundary. Late repairs stay blocked; missed historical signals are not entered after restart. No trading thresholds change.
 
 ### MACD
+
+**Pending, not deployed:** new R3 entries off by the operator's December 18 decision. Its signals are still observed and recorded, never traded later; an open R3 position keeps the exits below. On deployment this setup moves to the stopped list.
 
 **Short · $13,000 / $10,000 fixed · dedicated R3 allocation.** Trade a fresh downward momentum change, not every negative MACD candle.
 
@@ -234,18 +250,21 @@ The shared-book receipt audit reproduces both archived paths and all 406,851 min
 
 Bundled sources: [export provenance and checks](assets/portfolio-replay-manifest.json), [exporter](../../scripts/build-portfolio-replay-reference.cjs). Local research evidence (not shipped to the VPS): `research/codex-astra-hype-2026-three-slot-macd-19k-findings-2026-10-10.md` and `backtests/portfolio-joint-receipt-parity/ef58d80524e4f355/verification.json`. Both tables and charts reuse sealed artifacts; opening this guide runs no replay and connects to no exchange.
 
+**This chart is for the old sizes:** $800 first buy, R3 on, baseline tickets. It is not evidence for the December 18 decision. The matching evidence for a $350 first buy with R3 off is Astra's $350 replay (`research/astra-6.3-portfolio-350-findings-2026-12-18.md` in the local research library), which is a research replay and is not bundled into this page.
+
 When live rules change, keep this history labelled with its original rules until a matching replay exists. Re-export with `node scripts/build-portfolio-replay-reference.cjs`, then regenerate this guide. The exporter checks input seals, episode/partial allocation, monthly setup attribution, fees, funding, totals and drawdown. It does not silently retest a changed strategy.
 
 ## Alerts, controls and source pointers
 
 ### What Discord tells you
 
-**December 18 notice and alert corrections — built locally, not deployed:**
-a ladder entry notice will say which rung was bought (`open: rung 3/11`) beside
-the size and price it already shows. An unreadable health file will no longer
-produce "cleared" messages for other portfolio incidents. A TP stuck halfway
-through a cancellation will raise the pending-order alert instead of being
-listed as resting. [Details](portfolio-live.md#december-18-execution-review-corrections--built-locally-not-deployed).
+**December 18 notice and alert corrections — operator confirmed deployed:**
+a ladder entry notice says which rung was bought (`open: rung 3/11`) beside
+the size and price it already showed. An unreadable health file no longer
+produces "cleared" messages for other portfolio incidents. A TP stuck halfway
+through a cancellation raises the pending-order alert instead of being listed
+as resting. Deployed December 18 at 15:52 UTC; the first notice in the new
+format had not been seen when this was written. [Details](portfolio-live.md#december-18-execution-review-corrections--operator-confirmed-deployed).
 
 **December 18 slow-loop alert — cause fixed, operator confirmed deployed:**
 the `portfolio_execution_delayed` alert of December 17–18 was the ladder

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { loadPortfolioConfig } from './live-config';
-import { sizingProfile } from './sizing';
+import { sizingProfile, effectiveR3Entry } from './sizing';
 import type { OperationalIncidentObservation } from '../operational-health';
 import type { PortfolioLedger } from './ledger';
 
@@ -64,7 +64,11 @@ export function portfolioHealth(root: string, now: number): {
           String(h.recovery ?? h.error ?? h.status), true, evidence);
     }
     if (h.mode !== c.mode || h.configuredEntryEnabled !== c.entryEnabled
-      || sizingProfile(c.sizingProfile) === null || sizingProfile(h.sizingProfile) !== sizingProfile(c.sizingProfile))
+      || sizingProfile(c.sizingProfile) === null || sizingProfile(h.sizingProfile) !== sizingProfile(c.sizingProfile)
+      // Owner-local ladder size and R3 switch, as the running process loaded
+      // them. A health file from before these fields existed means the defaults.
+      || (h.mainBaseOverride ?? null) !== (c.mainBaseUsdt ?? null)
+      || effectiveR3Entry(h.r3EntryEnabled ?? undefined) !== effectiveR3Entry(c.r3EntryEnabled))
       alert('portfolio_config_restart_required', 'Portfolio process has not loaded the current configuration.', 'restart_required');
     if (h.pending?.some((p: { at?: number; resting?: boolean }) => !p.resting && (!Number.isFinite(p.at) || now - p.at! > 60000)))
       alert('portfolio_order_pending', 'Portfolio order still awaits terminal exchange receipts.', 'receipt_pending');
