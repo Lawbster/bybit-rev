@@ -25,7 +25,7 @@ import { buildPortfolioMonitor, PortfolioStatusLogger } from './portfolio/status
 import { classifyPortfolioIssue, PortfolioIssueTracker } from './portfolio/feed-health';
 import { overextendedContextStatus } from './portfolio/main-policy';
 import { portfolioFillSummaries, portfolioFillFields } from './portfolio/fill-summary';
-import { exitLatenessMs, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
+import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
 import { BASE_SIZING, sizingProfile, sizingTickets } from './portfolio/sizing';
 import { PublicReadBackoff } from './portfolio/public-read-backoff';
 
@@ -120,6 +120,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
     const statusLogger = new PortfolioStatusLogger();
     const issueTracker = new PortfolioIssueTracker();
     const latencyTracker = new PortfolioLatencyTracker();
+    const addExpiryTracker = new PortfolioAddExpiryTracker();
     do {
       const started = Date.now(); let error: string | null = null, report: Awaited<ReturnType<PortfolioRuntime['tick']>> | null = null;
       feed.request(started); mainFeed.request(started);
@@ -193,6 +194,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       catch (e) { reportDiagnostic(logDiagnostic, 'status_projection', e); }
       const measuredAt = Date.now(), tickMs = measuredAt - started;
       const performance = { ...latencyTracker.update(tickMs, exitLatenessMs(s, measuredAt, started), measuredAt),
+        addExpiry: addExpiryTracker.update(report?.add, measuredAt),
         service: execution.serviceTiming, reads: { ...port.readDiagnostics(), publicCandles: publicReads.diagnostics }, fundingMs: at - fundingAt };
       const health = { version: 1, policy: PORTFOLIO_POLICY, uid: s.uid, processStartedAt, writtenAt: Date.now(),
         enabled: config.enabled, mode: config.mode, configuredEntryEnabled: config.entryEnabled,

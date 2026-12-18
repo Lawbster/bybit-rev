@@ -203,6 +203,20 @@ async function main() {
       h.performance.activeSince = null; h.performance.reason = null; h.performance.severity = null;
       assert(!poll().some(n => n.key === 'portfolio_execution_delayed'));
       assert.deepEqual(poll().filter(n => n.key === 'portfolio_execution_delayed').map(n => n.lifecycle), ['cleared']);
+      // Sustained expired-evidence add refusals are their own warning, with or
+      // without a slow loop, and never replace or hide the latency incident.
+      h.performance.addExpiry = { activeSince: null, reason: null, refusals: 9 };
+      assert.equal(read().observations.length, 0);
+      h.performance.addExpiry = { activeSince: at - 600000, reason: 'main_approval_expired', refusals: 40 };
+      h.performance.reads = { account: { durationMs: 2425 } }; h.performance.service.lastRefreshMs = 4799;
+      const refused = read().observations;
+      assert.deepEqual(refused.map(r => [r.key, r.severity]), [['portfolio_main_add_expired', 'warning']]);
+      assert.deepEqual(refused[0].evidence, { reason: 'main_approval_expired', refusals: 40, accountReadMs: 2425, lastRefreshMs: 4799 });
+      h.performance.activeSince = at - 60000; h.performance.reason = 'slow_service_loop'; h.performance.severity = 'warning';
+      assert.deepEqual(read().observations.map(r => r.key), ['portfolio_execution_delayed', 'portfolio_main_add_expired']);
+      h.performance.addExpiry.reason = 'timing'; assert.deepEqual(read().observations.map(r => r.key), ['portfolio_execution_delayed']);
+      fs.writeFileSync(path.join(dir, c.healthFile), '{');
+      assert(portfolioHealth(dir, at).clearBlockedKeys.has('portfolio_main_add_expired'), 'unreadable health never clears it');
       delete h.performance; assert.equal(read().observations.length, 0); // existing schema unaffected
     } finally {
       assert(path.resolve(dir).startsWith(path.resolve(os.tmpdir()) + path.sep + 'portfolio-feed-health-'));

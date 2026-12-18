@@ -1,6 +1,6 @@
 /** Offline service telemetry and delivery tests. No exchange or Discord calls. */
 import assert from 'assert/strict';
-import { exitLatenessMs, PortfolioLatencyTracker, PortfolioNoticePump } from '../src/bot/portfolio/latency';
+import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from '../src/bot/portfolio/latency';
 import { emptyLedger } from '../src/bot/portfolio/ledger';
 import { emptyLifecycle } from '../src/bot/portfolio/lifecycle-state';
 
@@ -39,6 +39,35 @@ async function main() {
     assert.equal(t.update(31000, 0, T + 31000).reason, null);
     assert.equal(t.update(31000, 0, T + 299999).severity, 'warning');
     assert.equal(t.update(31000, 0, T + 300000).severity, 'critical');
+  });
+  await test('approved adds refused for expired evidence raise one sustained incident; ordinary gates never do', () => {
+    const t = new PortfolioAddExpiryTracker();
+    const expired = (reason = 'main_approval_expired') => ({ decision: { approved: true }, result: { state: 'blocked', reason } });
+    const gated = { decision: { approved: false }, result: { state: 'blocked', reason: 'timing' } };
+    for (let i = 0; i < 9; i++) assert.equal(t.update(expired(), T + i * 15000).activeSince, null);
+    assert.equal(t.update(expired(), T + 599999).activeSince, null, 'ten refusals but not yet ten minutes');
+    const active = t.update(gated, T + 600000);
+    assert.equal(active.activeSince, T); assert.equal(active.reason, 'main_approval_expired'); assert.equal(active.refusals, 10);
+    assert.equal(t.update(null, T + 610000).activeSince, T, 'a failed pass or a blocked gate neither clears nor counts');
+    assert.equal(t.update(expired('main_capital_or_price_expired'), T + 620000).reason, 'main_capital_or_price_expired');
+    assert.equal(t.update({ decision: { approved: true }, result: { state: 'submitted' } }, T + 630000).activeSince, null);
+    // Too few attempts, an unapproved decision, or another refusal reason is not this incident.
+    const few = new PortfolioAddExpiryTracker();
+    for (let i = 0; i < 9; i++) few.update(expired(), T + i * 70000);
+    assert.equal(few.update(gated, T + 600000).activeSince, null, 'ten minutes but only nine attempts');
+    assert.equal(few.update(expired(), T + 610000).activeSince, T);
+    const other = new PortfolioAddExpiryTracker();
+    for (let i = 0; i <= 60; i++) {
+      other.update({ decision: { approved: true }, result: { state: 'blocked', reason: 'execution_capital' } }, T + i * 15000);
+      other.update({ decision: { approved: false }, result: { state: 'blocked', reason: 'main_approval_expired' } }, T + i * 15000);
+    }
+    assert.equal(other.update(gated, T + 61 * 15000).activeSince, null);
+    // A run that went quiet for ten minutes starts again from zero.
+    const quiet = new PortfolioAddExpiryTracker();
+    for (let i = 0; i < 12; i++) quiet.update(expired(), T + i * 60000);
+    assert.equal(quiet.update(gated, T + 12 * 60000).activeSince, T);
+    assert.equal(quiet.update(gated, T + 21 * 60000).activeSince, null);
+    assert.equal(quiet.update(expired(), T + 22 * 60000).activeSince, null);
   });
   await test('due inventory and a newly filled timeout are measured; old fills and early TP are not', () => {
     const s = emptyLedger('555249668'); s.lifecycle = emptyLifecycle();

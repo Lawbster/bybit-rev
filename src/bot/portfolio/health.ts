@@ -63,9 +63,18 @@ export function portfolioHealth(root: string, now: number): {
         perf.reason, perf.severity === 'critical', { tickMs: h.tickMs ?? null,
           maxExitLatenessMs: perf.maxExitLatenessMs ?? null, refreshes: perf.service?.refreshes ?? null,
           accountMs: perf.service?.accountMs ?? null, protectionMs: perf.service?.protectionMs ?? null });
+    // Separate from loop time: after the December 18 correction a refused add no
+    // longer slows the loop, so sustained refusals would otherwise be silent.
+    const add = perf?.addExpiry;
+    if (add && Number.isFinite(add.activeSince) && add.activeSince <= now
+      && ['main_approval_expired', 'main_capital_or_price_expired'].includes(add.reason))
+      alert('portfolio_main_add_expired',
+        'Approved ladder adds keep being refused because account evidence expires before the order is sent; the ladder cannot add rungs. Inspect account-read timings.',
+        add.reason, false, { refusals: Number.isFinite(add.refusals) ? add.refusals : null,
+          accountReadMs: perf.reads?.account?.durationMs ?? null, lastRefreshMs: perf.service?.lastRefreshMs ?? null });
   } catch {
     alert('portfolio_health_unreadable', 'Cannot read portfolio configuration or expected health.', 'unreadable');
-    clearBlockedKeys.add('portfolio_execution_delayed');
+    clearBlockedKeys.add('portfolio_execution_delayed'); clearBlockedKeys.add('portfolio_main_add_expired');
   }
   return { takeover, observations: rows, clearBlockedKeys };
 }

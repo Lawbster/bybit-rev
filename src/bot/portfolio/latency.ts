@@ -46,6 +46,31 @@ export class PortfolioLatencyTracker {
   }
 }
 
+const ADD_EXPIRY_REASONS = ['main_approval_expired', 'main_capital_or_price_expired'];
+/** Alert telemetry only; never a gate. An APPROVED main add refused because its
+ * account evidence expired means the ladder cannot grow at the venue's current
+ * latency, which a loop-time alert does not say. One incident once that has
+ * lasted ten minutes over at least ten attempts. A submitted add, or ten
+ * minutes without such a refusal, ends it. */
+export class PortfolioAddExpiryTracker {
+  private since: number | null = null;
+  private lastAt = 0;
+  private refusals = 0;
+  private reason: string | null = null;
+  update(add: { decision?: { approved?: boolean } | null; result?: { state?: string; reason?: string } | null } | null | undefined,
+    now: number) {
+    if (add?.result?.state === 'submitted' || this.since !== null && now - this.lastAt >= 600000) {
+      this.since = null; this.refusals = 0; this.reason = null;
+    }
+    const reason = add?.result?.reason;
+    if (add?.decision?.approved && add.result?.state === 'blocked' && reason && ADD_EXPIRY_REASONS.includes(reason)) {
+      this.since ??= now; this.lastAt = now; this.refusals++; this.reason = reason;
+    }
+    const active = this.since !== null && now - this.since >= 600000 && this.refusals >= 10;
+    return { activeSince: active ? this.since : null, reason: active ? this.reason : null, refusals: this.refusals };
+  }
+}
+
 /** Single-flight notification delivery cannot block the trading loop or retry
  * a failed webhook every tick. Durable delivery markers remain with the caller. */
 export class PortfolioNoticePump {

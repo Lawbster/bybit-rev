@@ -1,5 +1,99 @@
 # Shared HYPE portfolio: cutover runbook
 
+## December 18 ladder-add correction — built locally, not deployed
+
+**Problem:** since the ladder reopened on December 17, every approved add was
+refused with `main_approval_expired` or `main_capital_or_price_expired`. Over
+20.4 hours in position, 1,401 of 1,937 status passes ended that way and the
+ladder stayed at one rung. Each refused attempt cost two extra full account
+refreshes, which produced the `portfolio_execution_delayed` incident (loops of
+14–20s instead of about 5s). Exit lateness was zero in every sample; slot and
+MACD entries were unaffected. [Dated evidence](incidents/2026-12-18-ladder-add-approval-expiry.md).
+
+**Cause:** an add took one account read to build its approval, a second full
+read immediately after it, and then required the first read's price and cash
+evidence to be under five seconds old. Account reads have taken about 2.4s
+since the November 12 venue slowdown (1.4s before), so with a resting TP the
+evidence was 5.8s old or more. The same rule applied again across the two reads
+after the TP cancellation. The ladder was flat from November 4 to December 17,
+so the add path had not run at the new latency. The November 12 correction and
+its regression cover maintenance reuse, not an add.
+
+**Local fix (no signal, size, gate, exit or threshold change):**
+
+- `admissionEvidence()` performs the same full reconciliation as maintenance.
+  With no pending order, issue or unfinished exit, it now records the same
+  maintenance-reuse proof, so the maintenance call that follows directly reuses
+  it instead of reading the unchanged book again. The proof still serves
+  maintenance only, inside one serial pass, for under five seconds. Admission,
+  submission, protection and cancellation keep their own fresh reads.
+- The last check before the durable send no longer ages the earlier approval
+  across `open()`'s own account read. `open()` passes that read to the main
+  driver, which runs the complete decision again on it: pause, exits, every add
+  gate, quote and cash. The reserved rung and size must be approved again
+  unchanged; otherwise nothing is sent, the reservation is released and the
+  remaining inventory gets its TP back on the same pass.
+- The five-second limits are unchanged. Cash evidence older than five seconds
+  at the final read is still refused as `main_capital_or_price_expired`, and a
+  snapshot that cannot complete inside five seconds still fails closed before
+  any cancellation.
+
+**Behaviour to expect:** an add now works whenever a single account read
+completes inside five seconds, instead of needing two consecutive reads to fit.
+Because every gate is evaluated again at the final read, an add can be refused
+there for an ordinary reason such as a minute-rollover input not yet published.
+It is retried on the next pass. A pass that performs an add still makes seven
+account reads in sequence; at today's latency that single pass takes roughly
+25–30s, and software exits wait for it. Ordinary passes return to one refresh.
+
+**New watchdog incident:** `portfolio_main_add_expired` (warning only). It is
+raised when approved adds have been refused for expired evidence for at least
+ten minutes over at least ten attempts, and ends with a submitted add or ten
+minutes without such a refusal. It reports the refusal count and the latest
+account-read and refresh durations. It is separate from loop time because a
+refused add no longer slows the loop. Alert only; it never pauses or trades.
+
+**Verification:** `scripts/portfolio-add-latency-tests.ts` runs the real
+coordinator, main runtime, driver and owner loop on a virtual network at the
+December 18 trace (account read six rounds, order and bracket reads 2.5 rounds
+each). Before the fix it reproduced the incident: refused for expiry, three
+account reads, 13.2s pass. After it, nine cases pass:
+
+| Case | Result |
+|---|---|
+| Resting TP plus one bracket, 400ms per request | Rung added, one TP for both rungs, bracket untouched; 31.0s pass |
+| Ladder only, 400ms | Rung added; 24.0s pass |
+| Same book, 800ms | Rung added; 62.0s, exactly double |
+| 900ms (account read 5.4s) | Fails closed before any cancellation |
+| No approved add, 400ms | One refresh, 4.4s |
+| Gate withdrawn, pause, or cash older than 5s at the final read | Refused, nothing sent, TP restored |
+| Admission proof | Reused by maintenance only; never by admission or submission; never across a pending exit |
+
+These are simulated timings, not predicted VPS timings. One existing
+expectation changed deliberately: the main-policy `final_read_expiry` case used
+a 4.0s final read, which is now valid evidence on its own; it now uses 5.1s and
+still expects `main_capital_or_price_expired`, and a new `slow_final_read` case
+pins the 4.0s add. Main policy (45), main runtime (24), execution (26),
+brackets (27), setup runtime (32), protection (18), shared account (12),
+lifecycle (18), slow loop, seven latency groups, ten feed-health groups and
+eleven Commander/status groups pass, as do both typechecks. Pinned report:
+`backtests/portfolio-add-latency-verification/570fea2445fe3d63/verification.json`.
+
+**Not done:** the account read itself is not shortened. A read approaching five
+seconds still stops reconciliation, as described under November 12. The cost of
+an add that is refused after its TP was cancelled is not bounded beyond the
+existing rejected-order backoff. No economics were run.
+
+**Deployment, when the operator asks:** build and preflight first, then restart
+`hype-portfolio-live` and `hype-health-watchdog` as separate steps, following
+[PM2 operations](pm2-vps.md) and the November 12 kill-timeout note below. The
+commit for this correction contains only this change; other local work that is
+not yet committed is not part of it. A fresh health file carrying
+`performance.addExpiry` proves the new build is the one running. After
+deployment, on the next ladder episode with a
+resting TP, confirm an add is submitted, `Service reads` is 1 on passes without
+an add, and no `portfolio_main_add_expired` incident appears.
+
 ## November 17 confirmed-candle conflict — local fix, not deployed
 
 **What happened:** the collector journal contains two different confirmed versions

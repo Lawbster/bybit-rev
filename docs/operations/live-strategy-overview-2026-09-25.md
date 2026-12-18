@@ -91,6 +91,8 @@ Average entry and TP update with inventory. TP is a quantity-owned post-only mak
 
 **October 12 execution repair, deployed; next eligible add not yet verified:** after cancelling a TP for an add, fetch fresh price/capital evidence and recheck exits and all buy gates. Keep the five-second freshness limit through submission. A failed add still runs exit/TP servicing in the same loop; unknown cancellations or fills remain owned, never guessed away. Sizes, signals and targets are unchanged. The TP appears under Bybit **Open Orders**, not necessarily the position's TP/SL column.
 
+**December 18 add correction — built locally, not deployed:** on December 17–18 the deployed owner refused every approved add as expired and the ladder stayed at one rung, because two consecutive account reads could not fit the five-second limit at the venue's current speed. The fix makes the last check before sending run the complete decision again (pause, exits, every buy gate, price and cash) on the submission's own account read, and stops repeating an identical read directly after the approval. The five-second limit, sizes, signals and targets are unchanged. Until it is deployed, expect a deployed ladder to hold one rung. [Evidence, tests and rollout](portfolio-live.md#december-18-ladder-add-correction--built-locally-not-deployed).
+
 The partial uses 30m pivots, four bars each side, 14-day memory, 0.45% clustering and at least two touches. Deteriorating pulse means any of: average available HYPE 4h OI change ≤−0.25%; Binance 4h buy/sell volume ratio ≤0.98; BTC 4h return ≤−0.25%; or negative HYPE funding together with OI average ≤0% or Binance ratio ≤1.05. Its 60m cooldown limits partials, not ordinary adds.
 
 #### Forced exits and cooldown
@@ -236,6 +238,14 @@ When live rules change, keep this history labelled with its original rules until
 
 ### What Discord tells you
 
+**December 18 slow-loop alert — cause found, fix built locally, not deployed:**
+the `portfolio_execution_delayed` alert of December 17–18 was the ladder
+retrying an add that could never pass its evidence check; each attempt cost two
+extra account reads. Exits were not late and other entries were unaffected. The
+fix also adds a warning, `portfolio_main_add_expired`, for approved adds that
+keep being refused for expired evidence. Until deployment the alert returns
+whenever the ladder holds a position and wants to add. [Details](portfolio-live.md#december-18-ladder-add-correction--built-locally-not-deployed).
+
 **November 17 candle conflict — local fix, not deployed:** the same closed minute
 arrived twice with different prices/volume, two seconds apart. The feed froze,
 so the critical alert was genuine. The fix waits five seconds after candle close
@@ -270,6 +280,7 @@ See [verification and deployment scope](portfolio-live.md#november-11-write-redu
 | Watchdog incident | Alert only; does not flatten, pause or restart anything |
 | Short feed delay | Visible in status; timing-only warnings after 60s plus debounce, critical at five minutes |
 | Slow execution — October 20 local patch, not deployed | One deduplicated warning for sustained slow loops or an exit ≥30s late; critical for an exit ≥60s late or sustained severe loop delay. Does not change trading gates |
+| Ladder adds refused — December 18 local patch, not deployed | Warning after ten minutes of approved adds refused for expired account evidence: the ladder cannot add rungs. Check account-read time. Does not change trading gates |
 | Worker, clock, recovery or sustained input/account fault | Real operational issue, not dismissed as a slow tick |
 
 `-status` and `node dist/bot/portfolio-status.js` show saved health plus current control files, not a new Bybit query. PM2 prints about once a minute and on important changes. Check snapshot/account age; protection is only **last verified**, not guaranteed.

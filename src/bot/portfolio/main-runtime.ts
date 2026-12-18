@@ -10,7 +10,7 @@ import { normalizePriceToTick } from '../executor';
 import { mainCloseAllocation, mainControlBlocksAdd, mainInventoryKey, reserveApprovedMainAdd, type ApprovedMainAdd } from './main-bridge';
 import { ownedMainPositions } from './main-inventory';
 import { finalizeMainFlat, validateMainCloseTerms, type MainCloseTerms, type MainPartialAction } from './main-control-state';
-import { PortfolioExecutionCoordinator, type ExecutionResult } from './execution-coordinator';
+import { PortfolioExecutionCoordinator, type ExecutionResult, type PortfolioExchangeSnapshot } from './execution-coordinator';
 import { epoch, positive } from './contract';
 import { cancelUnsubmittedReservation, PortfolioPersistenceError } from './ledger';
 
@@ -40,7 +40,8 @@ export class PortfolioMainRuntime {
     });
   }
   async openApproved(a: ApprovedMainAdd,
-    reapprove?: () => Promise<ApprovedMainAdd | ExecutionResult>): Promise<ExecutionResult> {
+    reapprove?: () => Promise<ApprovedMainAdd | ExecutionResult>,
+    confirm?: (evidence: PortfolioExchangeSnapshot) => ApprovedMainAdd | ExecutionResult): Promise<ExecutionResult> {
     return this.exclusive(async () => {
       const inventory = a.expectedInventory;
       const evidenceIssue = (approval: ApprovedMainAdd): string | null => {
@@ -79,8 +80,21 @@ export class PortfolioMainRuntime {
       if (!accepted) return { state: 'blocked', reason: 'main_admission_blocked' };
       let persistenceFailed = false;
       try {
-        return await this.execution.open(a.id, () => mainInventoryKey(this.execution.store.snapshot) !== inventory
-          ? 'main_inventory_changed' : evidenceIssue(a));
+        return await this.execution.open(a.id, evidence => {
+          if (mainInventoryKey(this.execution.store.snapshot) !== inventory) return 'main_inventory_changed';
+          if (!confirm) return evidenceIssue(a);
+          // open() has just taken a newer account read than the one that reserved
+          // this rung. Decide again on THAT read (exits, every add gate, pause,
+          // price and cash) instead of ageing the earlier evidence across it: two
+          // consecutive reads cannot fit one five-second window on a slow venue.
+          // The reserved rung and size must be exactly what is approved again.
+          const fresh = confirm(evidence);
+          if ('state' in fresh) return fresh.reason ?? 'main_approval_withdrawn';
+          if (fresh.expectedInventory !== inventory || fresh.level !== a.level || fresh.notional !== a.notional)
+            return 'main_inventory_changed';
+          if (!fresh.gatesApproved || fresh.entriesPaused) return 'main_gates_or_pause';
+          return evidenceIssue(fresh);
+        });
       }
       catch (e) { persistenceFailed = e instanceof PortfolioPersistenceError; throw e; }
       finally {

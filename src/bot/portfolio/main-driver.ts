@@ -8,7 +8,7 @@ import { evaluateMainAdd, evaluateMainExits, mainQuote, validateMainPolicyConfig
   type MainPolicyInputs, type MainPolicyReport, type MainAddDecision } from './main-policy';
 import { closedMinuteEquity, type SetupFeedSnapshot } from './setup-runtime';
 import { mainInventoryKey, type ApprovedMainAdd } from './main-bridge';
-import type { ExecutionResult } from './execution-coordinator';
+import type { ExecutionResult, PortfolioExchangeSnapshot } from './execution-coordinator';
 import { epoch } from './contract';
 import { reportDiagnostic, type RuntimeDiagnostic } from '../../runtime-diagnostics';
 
@@ -74,11 +74,11 @@ export class PortfolioMainDriver {
         return d;
       };
       let d = decide(); if (!d.approved) return blocked(d.reasons.join(';'), d);
-      const approve = async (): Promise<ApprovedMainAdd | ExecutionResult> => {
-        const refuse = (reason: string): ExecutionResult => ({ state: 'blocked', reason });
+      const refuse = (reason: string): ExecutionResult => ({ state: 'blocked', reason });
+      // Synchronous on purpose: the same complete decision also runs on the final
+      // account read inside open(), where nothing may be awaited before the send.
+      const derive = (evidence: PortfolioExchangeSnapshot): ApprovedMainAdd | ExecutionResult => {
         if (!this.options.entriesAllowed()) return refuse('paused');
-        const evidence = await this.runtime.execution.admissionEvidence();
-        if (!evidence) return refuse('account_unavailable');
         // Also invoked AFTER TP cancellation. Never re-stamp saved evidence.
         x = this.inputs(); if (!x) return refuse('main_feed_unavailable');
         const freshDraft = store.snapshot, beforeFresh = JSON.stringify(freshDraft.mainControl);
@@ -99,9 +99,23 @@ export class PortfolioMainDriver {
           feeRate: this.config.feeRate, expectedInventory: inventory, level: d.level, notional: d.notional,
           gatesApproved: true, entriesPaused: !this.options.entriesAllowed() };
       };
+      const approve = async (): Promise<ApprovedMainAdd | ExecutionResult> => {
+        if (!this.options.entriesAllowed()) return refuse('paused');
+        const evidence = await this.runtime.execution.admissionEvidence();
+        return evidence ? derive(evidence) : refuse('account_unavailable');
+      };
+      // The submission's own account read. It has not passed admissionEvidence(),
+      // so prove its cash scope and age here before deciding on it.
+      const confirm = (evidence: PortfolioExchangeSnapshot): ApprovedMainAdd | ExecutionResult => {
+        const cash = evidence.decisionCash, at = this.now();
+        if (!cash || cash.scope !== 'USDT_ONLY_HYPE_OWNED' || !Number.isFinite(cash.balance)) return refuse('account_unavailable');
+        if (!Number.isSafeInteger(cash.observedAt) || cash.observedAt > at || at - cash.observedAt > 5000)
+          return refuse('main_capital_or_price_expired');
+        return derive(evidence);
+      };
       const approval = await approve();
       if ('state' in approval) return { decision: d, result: approval };
-      const result = await this.runtime.openApproved(approval, approve);
+      const result = await this.runtime.openApproved(approval, approve, confirm);
       return { decision: d, result };
     });
   }

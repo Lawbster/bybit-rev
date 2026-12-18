@@ -330,18 +330,25 @@ export class PortfolioExecutionCoordinator {
       if (snap) this.checkFilledCapital(snap);
       for (const r of Object.values(this.store.snapshot.exitRequests ?? {}))
         if (r.completedAt === undefined) await this.advanceExit(r.owner);
-      const result = { pending: pending(this.store.snapshot).filter(i => !this.observedResting.has(i.link)).length
-          + Object.values(this.store.snapshot.brackets ?? {}).filter(b => b.completedAt === undefined && !this.observedBrackets.has(b.parentLink)).length,
-        resting: this.observedResting.size + 2 * this.observedBrackets.size, issue: this.lastIssue ?? this.store.snapshot.recovery };
-      const after = this.store.snapshot;
-      if (this.serviceCycle && snap && !result.pending && !result.issue
-        && !Object.values(after.exitRequests ?? {}).some(r => r.completedAt === undefined))
-        // This clock means maintenance COMPLETED, not fresh exchange evidence.
-        // Never restamp snap.observedAt or reuse this proof for a mutation.
-        this.maintenanceCache = { at: this.clock(), book: this.serviceBook(after), result };
-      this.lastMaintenanceAt = this.maintenanceCache?.at ?? null;
-      return result;
+      return this.recordMaintenance(snap);
     }, true);
+  }
+  /** Result of the reconciliation just completed, plus the reuse proof for later
+   * maintenance calls of the same unchanged serial pass. Recorded only with no
+   * pending order, issue or unfinished exit left to service.
+   */
+  private recordMaintenance(snap: PortfolioExchangeSnapshot | null): { pending: number; resting: number; issue: string | null } {
+    const after = this.store.snapshot;
+    const result = { pending: pending(after).filter(i => !this.observedResting.has(i.link)).length
+        + Object.values(after.brackets ?? {}).filter(b => b.completedAt === undefined && !this.observedBrackets.has(b.parentLink)).length,
+      resting: this.observedResting.size + 2 * this.observedBrackets.size, issue: this.lastIssue ?? after.recovery };
+    if (this.serviceCycle && snap && !result.pending && !result.issue
+      && !Object.values(after.exitRequests ?? {}).some(r => r.completedAt === undefined))
+      // This clock means maintenance COMPLETED, not fresh exchange evidence.
+      // Never restamp snap.observedAt or reuse this proof for a mutation.
+      this.maintenanceCache = { at: this.clock(), book: this.serviceBook(after), result };
+    this.lastMaintenanceAt = this.maintenanceCache?.at ?? null;
+    return result;
   }
   /** Reconciled evidence for causal decision-time capital, not submission
    * permission. Submission independently refreshes actual equity/available funds.
@@ -359,6 +366,10 @@ export class PortfolioExecutionCoordinator {
       }
       this.fresh(cash.observedAt);
       if (cash.observedAt > snap.observedAt) throw new Error('future decision cash');
+      // This was the same full reconciliation maintain() performs. A maintenance
+      // call directly after it need not read the unchanged book a second time;
+      // admission, submission and cancellation still take their own reads.
+      this.recordMaintenance(snap);
       return structuredClone(snap);
     });
   }
@@ -394,7 +405,7 @@ export class PortfolioExecutionCoordinator {
     }
     return { state: 'submitted', link };
   }
-  async open(reservationId: string, checkApproval?: () => string | null): Promise<ExecutionResult> {
+  async open(reservationId: string, checkApproval?: (evidence: PortfolioExchangeSnapshot) => string | null): Promise<ExecutionResult> {
     return this.exclusive(async () => {
       if (!this.options.entriesAllowed()) return { state: 'blocked', reason: 'entries_paused' };
       const snap = await this.refresh();
@@ -424,7 +435,8 @@ export class PortfolioExecutionCoordinator {
       if (now >= Math.min(r.expiresAt, r.eligibleAt + MINUTE)) return { state: 'blocked', reason: 'entry_window_expired' };
       // Main's gate/quote/cash approval has a shorter lifetime than a reservation.
       // Recheck synchronously AFTER the final account read, before durable send.
-      const approvalIssue = checkApproval?.();
+      // The caller receives that read so it can decide on it, not on older evidence.
+      const approvalIssue = checkApproval?.(structuredClone(snap));
       if (approvalIssue) return { state: 'blocked', reason: approvalIssue };
       this.store.transaction(d => {
         prepareOpen(d, r, Number(qty), link, now); const i = d.orders[link];

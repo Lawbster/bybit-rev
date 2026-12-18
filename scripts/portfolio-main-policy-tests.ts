@@ -252,8 +252,12 @@ async function main() {
     const d = new PortfolioMainDriver(f.runtime, config, feed, { entriesAllowed: () => true, clock: () => at });
     await d.tryAdd(); assert.equal(f.ex.commands.length, 0);
   });
-  for (const mode of ['success', 'pause', 'gate', 'price_drop_withdrawn', 'exit', 'fill_race', 'missing_cash', 'read_error', 'unknown_cancel', 'final_read_expiry'] as const) {
+  // The final read inside open() is itself the approval basis. A slow but valid
+  // one (4.0s) still adds; only evidence older than five seconds is refused.
+  for (const mode of ['success', 'pause', 'gate', 'price_drop_withdrawn', 'exit', 'fill_race', 'missing_cash', 'read_error', 'unknown_cancel',
+    'slow_final_read', 'final_read_expiry'] as const) {
     await test(`realistic add latency and TP restoration: ${mode}`, 1, async (_s, _x, now, f) => {
+      const adds = mode === 'success' || mode === 'slow_final_read';
       let at = Math.floor(now / M) * M + 1000, quoteAt = at, cancelled = false, allowed = true, readFailed = false;
       let postCancelReads = 0, cancelledAt = 0;
       const advance = (ms: number) => { at += ms; f.time(at); };
@@ -265,7 +269,7 @@ async function main() {
       f.ex.waitSnapshot = async () => {
         if (cancelled && mode === 'read_error' && !readFailed) { readFailed = true; throw Error('simulated post-cancel read failure'); }
         if (cancelled) postCancelReads++;
-        quoteAt = at; advance(mode === 'final_read_expiry' && postCancelReads === 2 ? 4000 : 1600);
+        quoteAt = at; advance(postCancelReads !== 2 ? 1600 : mode === 'final_read_expiry' ? 5100 : mode === 'slow_final_read' ? 4000 : 1600);
         f.ex.extra.decisionCash = cancelled && mode === 'missing_cash' ? undefined
           : { balance: 19047.16, observedAt: quoteAt, scope: 'USDT_ONLY_HYPE_OWNED' };
       };
@@ -290,16 +294,16 @@ async function main() {
       if (mode === 'read_error') await assert.rejects(runtime.tick(), /simulated post-cancel read failure/);
       else {
         const r = await runtime.tick();
-        if (mode === 'success') assert.equal(r.add.result.state, 'submitted');
+        if (adds) assert.equal(r.add.result.state, 'submitted');
         else assert.notEqual(r.add.result.state, 'submitted');
         if (mode === 'final_read_expiry') assert.equal(r.add.result.reason, 'main_capital_or_price_expired');
       }
       assert(cancelled, 'must exercise the cancel-for-add path, not just an earlier gate');
       const opens = f.ex.commands.filter(c => !c.reduceOnly);
-      assert.equal(opens.length, mode === 'success' ? 2 : 1);
+      assert.equal(opens.length, adds ? 2 : 1);
       const s = f.c.store.snapshot;
       assert.equal(Object.keys(s.reservations).length, 0);
-      if (mode === 'success') {
+      if (adds) {
         assert.equal(s.mainControl!.memory.positions.length, 2);
         const decisionAt = s.orders[opens[1].link].reservation!.decisionAt;
         assert(decisionAt >= cancelledAt, 'new approval follows terminal TP cancellation');
@@ -313,7 +317,7 @@ async function main() {
         assert.equal(active.length, 1, 'remaining main inventory gets one TP in this tick');
         if (mode === 'unknown_cancel') assert.equal(active[0].link, tp.link, 'unknown cancellation cannot create duplicate protection');
         else assert.notEqual(active[0].link, tp.link);
-        assert.equal(active[0].qty, mode === 'success' ? 18.8 : 8);
+        assert.equal(active[0].qty, adds ? 18.8 : 8);
       }
     });
   }
