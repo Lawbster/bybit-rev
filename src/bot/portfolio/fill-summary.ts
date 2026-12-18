@@ -8,6 +8,8 @@ export interface PortfolioFillSummary {
   firstAt: number; lastAt: number; terminal: boolean;
   /** Ladder entries only: which rung this fill opened, counting from 1. */
   rung?: number;
+  /** Entries sized by a rule: the factor applied to the ticket and why. */
+  sizeRule?: { factor: number; count: number | null };
 }
 /** Frozen portfolio ladder depth (validateMainPolicyConfig requires 11). */
 const MAIN_RUNGS = 11;
@@ -36,7 +38,8 @@ export function portfolioFillSummaries(state: PortfolioLedger): PortfolioFillSum
         net: 0, firstAt: e.at, lastAt: e.at, terminal: true,
         // The reserved level is the number of rungs held before this add.
         ...(i.owner === 'main' && i.kind === 'open' && Number.isInteger(i.reservation?.mainLevel)
-          ? { rung: i.reservation!.mainLevel! + 1 } : {}) };
+          ? { rung: i.reservation!.mainLevel! + 1 } : {}),
+        ...(i.kind === 'open' && i.reservation?.sizeRule ? { sizeRule: { factor: i.reservation.sizeRule.factor, count: i.reservation.sizeRule.count } } : {}) };
       groups.set(key, g);
     }
     if (!g.links.includes(i.link)) g.links.push(i.link);
@@ -61,6 +64,8 @@ export function portfolioFillFields(fill: PortfolioFillSummary) {
   return [
     { name: 'Owner', value: `${fill.owner} / ${fill.side === 1 ? 'LONG' : 'SHORT'}` },
     ...(fill.rung === undefined ? [] : [{ name: 'Ladder rung', value: rungLabel(fill) }]),
+    ...(fill.sizeRule === undefined ? [] : [{ name: 'Four-day sizing', value: (fill.sizeRule.factor === 0.5 ? 'Half ticket' : fill.sizeRule.factor === 1.5 ? 'One and a half tickets' : 'Normal ticket')
+      + (fill.sizeRule.count === null ? ' · daily closes unavailable' : ` · ${fill.sizeRule.count} higher close${fill.sizeRule.count === 1 ? '' : 's'} of 4`) }]),
     { name: 'Filled HYPE', value: fill.qty.toFixed(4).replace(/\.?0+$/, '') },
     { name: 'Average fill', value: `$${(fill.value / fill.qty).toFixed(4)}` },
     ...(fill.kind === 'close'

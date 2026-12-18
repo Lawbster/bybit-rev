@@ -107,6 +107,7 @@ export function reserveGroup(s: PortfolioLedger, args: {
   signals: readonly PortfolioSignal[]; entriesBlocked?: boolean;
   sizingProfile?: import('./sizing').SizingProfile;
   disabledSources?: readonly import('./contract').SetupSource[];
+  sizeRules?: Readonly<Record<string, import('./allocation').SizeRule>>;
 }): Decision[] {
   if (args.at <= s.lastDecisionAt) throw new Error('decision group already sealed or out of order');
   const seen = new Set(s.decisions.map(d => d.id));

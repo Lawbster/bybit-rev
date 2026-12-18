@@ -68,6 +68,7 @@ export function handlePortfolioCommand(content: string, commandAt: number, root 
       || effectiveR3Entry(config.r3EntryEnabled) === null
       || effectiveR3Entry(h.r3EntryEnabled ?? undefined) !== effectiveR3Entry(config.r3EntryEnabled))
       throw new Error('config not loaded: ladder first buy or R3 switch mismatch/invalid');
+    if ((h.crsiBudgetLive === true) !== (config.crsiBudgetLive === true)) throw new Error('config not loaded: CRSI sizing switch mismatch');
     if (!fresh(h.writtenAt, now, HEALTH_MAX_AGE) || !fresh(h.reconciliation?.at, now, ACCOUNT_MAX_AGE))
       throw new Error('health/account evidence stale');
     if (h.enabled !== true || h.mode !== 'live' || h.configuredEntryEnabled !== true || h.status !== 'healthy'

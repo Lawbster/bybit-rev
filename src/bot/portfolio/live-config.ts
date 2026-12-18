@@ -18,6 +18,10 @@ export interface PortfolioLiveConfig {
   /** true records the HCBR01 four-day CRSI sizing proposals beside the unchanged
    * orders. Absent or false: nothing is recorded. Never changes an order. */
   crsiBudgetShadow?: boolean;
+  /** true sizes NEW CRSI entries by the HCBR01 four-day rule (half, plain or one
+   * and a half ticket) and keeps the side log. Only exactly true enables it; an
+   * absent or any other value means the plain ticket. Exits never change. */
+  crsiBudgetLive?: boolean;
 }
 export function loadPortfolioConfig(file = 'portfolio-live-config.json'): PortfolioLiveConfig {
   const c: PortfolioLiveConfig = JSON.parse(fs.readFileSync(file, 'utf8'));

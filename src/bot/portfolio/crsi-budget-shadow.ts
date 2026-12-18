@@ -21,11 +21,11 @@ import type { Candle } from '../../fetch-candles';
 import { atomicSfpJson } from '../sfp-state';
 import { admission, type CapitalRequest } from './capital';
 import { MINUTE, epoch } from './contract';
-import type { Decision, PortfolioSignal, Reservation } from './allocation';
+import { CRSI_SIZE_RULE, ruleNotional, type Decision, type PortfolioSignal, type Reservation, type SizeRule } from './allocation';
 import type { PortfolioLedger } from './ledger';
 import { ADX_SIZING, sizingProfile, ticketNotional } from './sizing';
 
-export const CRSI_BUDGET_RULE = 'HCBR01-transfer-v1';
+export const CRSI_BUDGET_RULE = CRSI_SIZE_RULE;
 const DAY = 86_400_000, BAR = 15 * MINUTE;
 
 export interface DailyInput { at: number; healthy: boolean; value: readonly Pick<Candle, 'timestamp' | 'close'>[] }
@@ -60,14 +60,50 @@ export function dailyContext(signalBarEnd: number, decisionAt: number, daily: Da
 
 export type TransferReason = 'two_higher_half' | 'falling_uses_half' | 'falling_no_half' | 'rising_base' | 'context_unavailable_base';
 /** `available` is the confirmed balance less debits still awaiting their fill. */
-export function transferRequest(count: number | null, available: number, base: number): { requested: number; change: 1 | 0 | -1; reason: TransferReason } {
-  if (!(base > 0) || !Number.isInteger(available) || (count !== null && (!Number.isInteger(count) || count < 0 || count > 4)))
+export function transferFactor(count: number | null, available: number): { factor: SizeRule['factor']; change: 1 | 0 | -1; reason: TransferReason } {
+  if (!Number.isInteger(available) || (count !== null && (!Number.isInteger(count) || count < 0 || count > 4)))
     throw new Error('invalid transfer sizing input');
-  if (count === null) return { requested: base, change: 0, reason: 'context_unavailable_base' };
-  if (count === 2) return { requested: base / 2, change: 1, reason: 'two_higher_half' };
-  if (count <= 1) return available > 0 ? { requested: base * 1.5, change: -1, reason: 'falling_uses_half' }
-    : { requested: base, change: 0, reason: 'falling_no_half' };
-  return { requested: base, change: 0, reason: 'rising_base' };
+  if (count === null) return { factor: 1, change: 0, reason: 'context_unavailable_base' };
+  if (count === 2) return { factor: 0.5, change: 1, reason: 'two_higher_half' };
+  if (count <= 1) return available > 0 ? { factor: 1.5, change: -1, reason: 'falling_uses_half' }
+    : { factor: 1, change: 0, reason: 'falling_no_half' };
+  return { factor: 1, change: 0, reason: 'rising_base' };
+}
+export function transferRequest(count: number | null, available: number, base: number): { requested: number; change: 1 | 0 | -1; reason: TransferReason } {
+  if (!(base > 0)) throw new Error('invalid transfer sizing input');
+  const t = transferFactor(count, available);
+  return { requested: ruleNotional(base, t.factor), change: t.change, reason: t.reason };
+}
+
+/** The rule's balance for LIVE sizing, derived from the ledger alone, so a
+ * restart or a lost side file cannot change it. A banked half is a CRSI entry
+ * reserved at half the ticket with a confirmed positive fill; a spent half is
+ * one reserved at one and a half with a confirmed fill. A larger entry that is
+ * reserved or sent but not yet resolved holds one half against reuse. An
+ * acknowledgement, a zero fill or a released reservation moves nothing.
+ */
+export function crsiBudgetFromLedger(s: Pick<PortfolioLedger, 'orders' | 'reservations'>): { balance: number; pendingDebits: number; available: number } {
+  let balance = 0, pendingDebits = 0;
+  const sent = new Set<string>();
+  for (const o of Object.values(s.orders)) {
+    if (o.kind !== 'open') continue;
+    sent.add(o.lotId);
+    const rule = o.reservation?.sizeRule;
+    if (rule?.id !== CRSI_SIZE_RULE) continue;
+    if (o.appliedQty > 0) balance += rule.factor === 0.5 ? 1 : rule.factor === 1.5 ? -1 : 0;
+    else if (!o.terminal && rule.factor === 1.5) pendingDebits++;
+  }
+  for (const r of Object.values(s.reservations))
+    if (!sent.has(r.id) && r.sizeRule?.id === CRSI_SIZE_RULE && r.sizeRule.factor === 1.5) pendingDebits++;
+  if (balance < 0) throw new Error('CRSI size rule balance is negative');
+  return { balance, pendingDebits, available: balance - pendingDebits };
+}
+/** The size rule for one CRSI signal, decided when the owner seals it. `at` is
+ * the moment the daily closes were read. No usable closes means the plain ticket. */
+export function crsiSizeRule(signal: PortfolioSignal, at: number, ledger: Pick<PortfolioLedger, 'orders' | 'reservations'>, daily: DailyInput | null): SizeRule {
+  if (signal.source !== 'CRSI') throw new Error('size rule applies to CRSI only');
+  const ctx = dailyContext(signal.eligibleAt - MINUTE, at, daily);
+  return { id: CRSI_SIZE_RULE, factor: transferFactor(ctx.count, crsiBudgetFromLedger(ledger).available).factor, count: ctx.count as SizeRule['count'] };
 }
 
 export interface CrsiBudgetEntry {
@@ -78,6 +114,8 @@ export interface CrsiBudgetEntry {
   balanceBefore: number; availableBefore: number;
   /** What the owner actually decided for the unchanged ticket. */
   liveReason: Decision['reason']; liveNotional: number | null;
+  /** The factor the owner really applied to this entry. Null: plain ticket, rule not live. */
+  liveFactor: SizeRule['factor'] | null;
   /** Would the same capital check have admitted the PROPOSED ticket? Null: not evaluated. */
   candidateAdmitted: boolean | null;
   /** Intended balance change, applied only by a confirmed positive fill. */
@@ -124,12 +162,14 @@ export class CrsiBudgetShadow {
   /** Record the proposal for one sealed CRSI signal. Idempotent by signal ID: a
    * repeated call returns the first record and changes nothing. */
   propose(a: { signal: PortfolioSignal; decision: Decision; sizingProfile: unknown; daily: DailyInput | null;
+    /** When the daily closes were read. Defaults to the decision clock. */
+    at?: number;
     capital?: { equity: number; heldMargin: number; pending: readonly CapitalRequest[]; feeRate: number } | null }): CrsiBudgetEntry {
     const { signal, decision } = a;
     if (signal.source !== 'CRSI' || decision.source !== 'CRSI' || decision.id !== signal.id) throw new Error('not a CRSI signal decision');
     const old = this.state.entries[signal.id]; if (old) return structuredClone(old);
     const profile = sizingProfile(a.sizingProfile), base = ticketNotional('CRSI', profile ?? undefined);
-    const sourceEnd = signal.eligibleAt - MINUTE, ctx = dailyContext(sourceEnd, decision.at, a.daily);
+    const sourceEnd = signal.eligibleAt - MINUTE, ctx = dailyContext(sourceEnd, a.at ?? decision.at, a.daily);
     const next = this.snapshot, availableBefore = this.available(next), t = transferRequest(ctx.count, availableBefore, base);
     const r = decision.reservation;
     let candidateAdmitted: boolean | null = null;
@@ -146,19 +186,19 @@ export class CrsiBudgetShadow {
     const entry: CrsiBudgetEntry = { id: signal.id, decisionAt: decision.at, sourceStart: sourceEnd - BAR, sourceEnd, knownAt: signal.knownAt,
       day: ctx.day, closes: ctx.closes, dailyKnownAt: ctx.knownAt, dailyReason: ctx.reason, count: ctx.count,
       sizingProfile: profile, base, requested: t.requested, reason: t.reason,
-      balanceBefore: next.balance, availableBefore, liveReason: decision.reason, liveNotional: r?.requestedNotional ?? null,
+      balanceBefore: next.balance, availableBefore, liveReason: decision.reason, liveNotional: r?.requestedNotional ?? null, liveFactor: r?.sizeRule?.factor ?? null,
       candidateAdmitted, change, status: accepted ? 'pending' : 'not_admitted' };
     next.entries[entry.id] = entry;
     this.commit(next, [{ type: 'proposal', ...entry, profileMismatch: profile !== ADX_SIZING }]);
     return structuredClone(entry);
   }
   /** One sealed entry group from the setup runtime. Only its CRSI signal, if any, is read. */
-  observeSeal(e: { poll: { sources: readonly { source: string; signal?: PortfolioSignal }[] }; decisions: readonly Decision[];
+  observeSeal(e: { at: number; poll: { sources: readonly { source: string; signal?: PortfolioSignal }[] }; decisions: readonly Decision[];
     equity: number; feeRate: number; heldMargin: number; pending: readonly CapitalRequest[] },
     ctx: { sizingProfile: unknown; daily: DailyInput | null }): CrsiBudgetEntry | null {
     const decision = e.decisions.find(d => d.source === 'CRSI'), signal = e.poll.sources.find(s => s.source === 'CRSI')?.signal;
     if (!decision || !signal) return null;
-    return this.propose({ signal, decision, sizingProfile: ctx.sizingProfile, daily: ctx.daily,
+    return this.propose({ signal, decision, sizingProfile: ctx.sizingProfile, daily: ctx.daily, at: e.at,
       capital: { equity: e.equity, heldMargin: e.heldMargin, pending: e.pending, feeRate: e.feeRate } });
   }
   /** Settle pending proposals from the ledger's own receipts. A confirmed
@@ -194,6 +234,9 @@ export class CrsiBudgetShadow {
     return { rule: CRSI_BUDGET_RULE, startedAt: this.state.startedAt, balance: this.state.balance, available: this.available(this.state),
       proposals: all.length, filled: filled.length, pending: all.filter(e => e.status === 'pending').length,
       smaller: filled.filter(e => e.requested < e.base).length, larger: filled.filter(e => e.requested > e.base).length,
+      // Entries the owner sized by the rule, and those where this log would have chosen another size.
+      sizedByRule: all.filter(e => e.liveFactor !== null).length,
+      disagreements: all.filter(e => e.liveFactor !== null && e.liveNotional !== null && Math.abs(e.liveNotional - e.requested) > 1e-6).length,
       requestedOnFilled: filled.reduce((n, e) => n + e.requested, 0), baseOnFilled: filled.reduce((n, e) => n + e.base, 0),
       last: last ? { id: last.id, at: last.decisionAt, count: last.count, requested: last.requested, reason: last.reason, status: last.status } : null };
   }

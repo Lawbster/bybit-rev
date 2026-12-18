@@ -29,7 +29,7 @@ import { portfolioPendingRows } from './portfolio/health';
 import { exitLatenessMs, PortfolioAddExpiryTracker, PortfolioLatencyTracker, PortfolioNoticePump } from './portfolio/latency';
 import { BASE_SIZING, sizingProfile, sizingTickets, effectiveMainBase, effectiveR3Entry } from './portfolio/sizing';
 import { mainCycleBase } from './portfolio/main-inventory';
-import { CrsiBudgetShadow } from './portfolio/crsi-budget-shadow';
+import { CrsiBudgetShadow, crsiBudgetFromLedger, crsiSizeRule } from './portfolio/crsi-budget-shadow';
 import { PublicReadBackoff } from './portfolio/public-read-backoff';
 
 const hash = (file: string) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -42,6 +42,8 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
   // unknown value: it blocks new risk below and never the servicing of old inventory.
   const fileMainConfig = loadBotConfig(config.mainConfig);
   const mainBase = effectiveMainBase(config.mainBaseUsdt, fileMainConfig.basePositionUsdt), r3Entry = effectiveR3Entry(config.r3EntryEnabled);
+  // Only exactly true sizes CRSI entries by the four-day rule; anything else is the plain ticket.
+  const crsiLive = config.crsiBudgetLive === true;
   if (!process.env.BYBIT_API_KEY || !process.env.BYBIT_API_SECRET) throw new Error('main account credentials missing');
   const client = new RestClientV5({ key: process.env.BYBIT_API_KEY, secret: process.env.BYBIT_API_SECRET,
     keepAlive: true, parseAPIRateLimits: true }, { timeout: 8000 });
@@ -55,7 +57,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       longQty: snapshot.longQty, shortQty: snapshot.shortQty, openOrders: snapshot.openLinks.length,
       nativeProtection: snapshot.nativeProtection, enabled: config.enabled, mode: config.mode, entryEnabled: config.entryEnabled,
       sizingProfile: profile, sizingValid: profile !== null, tickets: profile ? sizingTickets(profile) : null,
-      mainBaseUsdt: mainBase, r3EntryEnabled: r3Entry,
+      mainBaseUsdt: mainBase, r3EntryEnabled: r3Entry, crsiBudgetLive: crsiLive,
       bootstrapPresent: fs.existsSync(config.bootstrap), bootstrapHashMatches: fs.existsSync(config.bootstrap) && hash(config.bootstrap) === config.bootstrapSha256,
       readyToArm: false }, null, 2)); return;
   }
@@ -117,9 +119,10 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
     stopMainFeed = () => mainFeed.stop(); mainFeed.start();
     void mainFeed.prepare();
     const main = new PortfolioMainRuntime(execution, mainConfig);
-    // HCBR01 shadow sizing: recorded beside the unchanged orders, never part of them.
+    // HCBR01 side log. With live sizing it records each sized entry; alone it
+    // records what the rule would have asked. It is never part of an order.
     let crsiShadow: CrsiBudgetShadow | null = null;
-    if (config.crsiBudgetShadow === true) {
+    if (config.crsiBudgetShadow === true || crsiLive) {
       try { crsiShadow = new CrsiBudgetShadow(config.stateFile + '.crsi-budget-shadow.json', config.stateFile + '.crsi-budget-shadow.jsonl'); }
       catch (e) { reportDiagnostic(logDiagnostic, 'crsi_budget_shadow', e); }
     }
@@ -127,7 +130,11 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
     const driver = new PortfolioMainDriver(main, mainConfig, mainFeed, { entriesAllowed, diagnostic: logDiagnostic });
     const setups = new PortfolioSetupRuntime(execution, feed, { entriesAllowed, feeRate: .00055, main, diagnostic: logDiagnostic,
       sizingProfile: profile ?? BASE_SIZING, disabledSources: r3Entry === false ? ['R3'] : [],
-      onSealed: shadow ? e => { shadow.observeSeal(e, { sizingProfile: profile, daily: mainFeed.latest(e.at).hype1d }); } : undefined });
+      onSealed: shadow ? e => { shadow.observeSeal(e, { sizingProfile: profile, daily: mainFeed.latest(e.at).hype1d }); } : undefined,
+      // Live four-day sizing. The balance of unused halves is read from the ledger
+      // itself each time, so a restart or a lost side file cannot change a size.
+      sizeRule: crsiLive ? (signal, ledger, at) => signal.source === 'CRSI'
+        ? crsiSizeRule(signal, at, ledger, mainFeed.latest(at).hype1d) : undefined : undefined });
     const runtime = new PortfolioRuntime(execution, driver, setups);
     const noticeFile = config.stateFile + '.notified.json', fundingFile = config.stateFile + '.funding.json';
     const notified: Record<string, true> = fs.existsSync(noticeFile) ? JSON.parse(fs.readFileSync(noticeFile, 'utf8')) : {};
@@ -214,6 +221,8 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
       try { cycleBase = mainCycleBase(s); } catch (e) { reportDiagnostic(logDiagnostic, 'main_cycle_base', e); }
       let crsiBudgetShadow: ReturnType<CrsiBudgetShadow['summary']> | null = null;
       if (shadow) try { shadow.reconcile(s); crsiBudgetShadow = shadow.summary(); } catch (e) { reportDiagnostic(logDiagnostic, 'crsi_budget_shadow', e); }
+      let crsiBudget: ReturnType<typeof crsiBudgetFromLedger> | null = null;
+      if (crsiLive) try { crsiBudget = crsiBudgetFromLedger(s); } catch (e) { reportDiagnostic(logDiagnostic, 'crsi_budget', e); }
       const measuredAt = Date.now(), tickMs = measuredAt - started;
       const performance = { ...latencyTracker.update(tickMs, exitLatenessMs(s, measuredAt, started), measuredAt),
         addExpiry: addExpiryTracker.update(report?.add, measuredAt),
@@ -224,7 +233,7 @@ export async function runPortfolio(args = process.argv.slice(2)): Promise<void> 
         // Effective owner-local settings. The override is published as written so
         // the watchdog can tell a config edit that this process has not loaded.
         mainBaseUsdt: mainBase, mainBaseOverride: config.mainBaseUsdt ?? null, mainCycleBaseUsdt: cycleBase, r3EntryEnabled: r3Entry,
-        crsiBudgetShadow,
+        crsiBudgetLive: crsiLive, crsiBudget, crsiBudgetShadow,
         entryEnabled: entriesAllowed(), status: issue ? 'degraded' : 'healthy', error: issue,
         degradedSince: degradation.degradedSince, degradation,
         reconciliation: observed ? { at: observed.observedAt, longQty: observed.longQty, shortQty: observed.shortQty,

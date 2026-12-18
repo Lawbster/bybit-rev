@@ -48,6 +48,8 @@ export interface DecisionMark {
   sizingProfile?: import('./sizing').SizingProfile;
   /** New entries switched off per source: observed, sealed, never reserved. */
   disabledSources?: readonly SetupSource[];
+  /** Size rule per signal ID. A signal without one gets the plain ticket. */
+  sizeRules?: Readonly<Record<string, import('./allocation').SizeRule>>;
 }
 export interface EntryScheduleResult {
   status: 'outside_window' | 'already_sealed' | 'awaiting_receipt' | 'sealed'; decisions: Decision[];

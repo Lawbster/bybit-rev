@@ -79,6 +79,7 @@ export interface StatusHealth {
   writtenAt?: number; mode?: string; enabled?: boolean; configuredEntryEnabled?: boolean; entryEnabled?: boolean;
   sizingProfile?: string | null; tickets?: Record<string, number> | null;
   mainBaseUsdt?: number | null; mainBaseOverride?: number | null; mainCycleBaseUsdt?: number | null; r3EntryEnabled?: boolean | null;
+  crsiBudgetLive?: boolean; crsiBudget?: { balance: number; pendingDebits: number; available: number } | null;
   policy?: string; uid?: string; status?: string; error?: string | null; recovery?: string | null; tickMs?: number;
   reconciliation?: { at?: number; equity?: number; availableBalance?: number; longQty?: number; shortQty?: number } | null;
   pending?: { resting?: boolean }[]; monitor?: PortfolioMonitor;
@@ -106,6 +107,8 @@ export function formatPortfolioStatus(h: StatusHealth, now = Date.now()): string
     `Equity ${money(a?.equity)} | free ${money(a?.availableBalance)}${accountFresh && !stale ? '' : ' (account stale/unknown)'}`,
   ];
   if (h.sizingProfile !== undefined) lines.push(`New-entry sizing: ${brief(h.sizingProfile)} | PA07 ${money(h.tickets?.PA07)} | L2 ${money(h.tickets?.L2)} | R5 ${money(h.tickets?.R5)} | SF08 ${money(h.tickets?.SF08)} | CRSI ${money(h.tickets?.CRSI)} | R3 ${h.r3EntryEnabled === false ? 'OFF (no new entries)' : h.r3EntryEnabled === null ? 'INVALID FLAG' : money(h.tickets?.R3)}; existing fills unchanged`);
+  if (h.crsiBudgetLive) lines.push('CRSI four-day sizing: LIVE (half after 2 higher closes of 4; one and a half after 0 or 1 when a half is banked)'
+    + (h.crsiBudget ? ` | banked halves ${h.crsiBudget.balance}, available ${h.crsiBudget.available}` : ' | balance unavailable'));
   if (h.mainBaseUsdt !== undefined) lines.push(`Ladder first buy: ${h.mainBaseUsdt === null ? 'INVALID' : money(h.mainBaseUsdt)} for new cycles`
     + (typeof h.mainCycleBaseUsdt === 'number' && h.mainCycleBaseUsdt !== h.mainBaseUsdt ? ` | open cycle keeps ${money(h.mainCycleBaseUsdt)} until flat` : ''));
   if (m?.version === 1 && Array.isArray(m.owners)) {

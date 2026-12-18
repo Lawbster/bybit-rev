@@ -8,10 +8,28 @@ export interface PortfolioSignal {
   stop?: number; target?: number;
 }
 export interface Occupancy { owner: Owner; source: Source; id: string; }
+/** HCBR01 transfer sizing of the native CRSI long: the ticket is scaled by
+ * the count of strictly higher closes among the four daily changes before the
+ * signal bar's day. The tag is durable on the reservation and on its order, so
+ * the balance of unused halves is always re-derived from the ledger itself. */
+export const CRSI_SIZE_RULE = 'HCBR01-transfer-v1';
+export interface SizeRule { id: typeof CRSI_SIZE_RULE; factor: 0.5 | 1 | 1.5; count: 0 | 1 | 2 | 3 | 4 | null }
+/** Exactly the study's arithmetic: half = ticket / 2, larger = ticket + half. */
+export function ruleNotional(ticket: number, factor: SizeRule['factor'] | undefined): number {
+  return factor === 0.5 ? ticket / 2 : factor === 1.5 ? ticket + ticket / 2 : ticket;
+}
+export function validateSizeRule(rule: SizeRule, source: Source): void {
+  if (source !== 'CRSI' || rule?.id !== CRSI_SIZE_RULE || ![0.5, 1, 1.5].includes(rule.factor)
+    || !(rule.count === null || [0, 1, 2, 3, 4].includes(rule.count))
+    || (rule.factor === 0.5 && rule.count !== 2) || (rule.factor === 1.5 && rule.count !== 0 && rule.count !== 1))
+    throw new Error('invalid size rule');
+}
 export interface Reservation extends CapitalRequest {
   id: string; source: Source; decisionAt: number; eligibleAt: number; knownAt?: number; target?: number; expiresAt: number;
   mainLevel?: number;
   sizingProfile?: SizingProfile;
+  /** Present only when a size rule decided this ticket. Absent means the plain ticket. */
+  sizeRule?: SizeRule;
 }
 export interface Decision {
   id: string; source: SetupSource; at: number;
@@ -51,7 +69,8 @@ export function validateReservation(r: Reservation): void {
     if (r.mainLevel !== undefined) throw new Error('setup cannot claim main rung');
     validSignal({ ...r, source: r.source, knownAt: r.knownAt! }, r.decisionAt);
     const profile = sizingProfile(r.sizingProfile);
-    if (profile === null || Math.abs(r.requestedNotional - ticketNotional(r.source, profile)) > 1e-8)
+    if (r.sizeRule !== undefined) validateSizeRule(r.sizeRule, r.source);
+    if (profile === null || Math.abs(r.requestedNotional - ruleNotional(ticketNotional(r.source, profile), r.sizeRule?.factor)) > 1e-8)
       throw new Error('source sizing mismatch');
   }
 }
@@ -68,6 +87,10 @@ export function allocateGroup(args: {
   /** Sources whose NEW entries are switched off. Their signals are still
    * recorded, take no slot or capital, and displace nothing else. */
   disabledSources?: readonly SetupSource[];
+  /** Size rule per signal ID, decided by the caller before the group is sealed.
+   * A signal without one gets the plain ticket. The larger ticket is admitted
+   * or refused by the same capital check; there is no fallback to another size. */
+  sizeRules?: Readonly<Record<string, SizeRule>>;
 }): Decision[] {
   for (const s of args.disabledSources ?? []) if (!(s in TERMS)) throw new Error('invalid disabled source');
   const profile = sizingProfile(args.sizingProfile);
@@ -98,8 +121,10 @@ export function allocateGroup(args: {
     const selected: Owner | undefined = s.source === 'R3' ? 'R3'
       : (['setup0', 'setup1', 'setup2'] as const).find(o => !claimed.has(o));
     if (!selected || claimed.has(selected)) return { ...base, reason: 'slots_occupied' };
-    const reservation: Reservation = { ...s, owner: selected, requestedNotional: ticketNotional(s.source, profile), decisionPrice: args.price,
-      ...(profile === BASE_SIZING ? {} : { sizingProfile: profile }) };
+    const rule = args.sizeRules?.[s.id];
+    if (rule) validateSizeRule(rule, s.source);
+    const reservation: Reservation = { ...s, owner: selected, requestedNotional: ruleNotional(ticketNotional(s.source, profile), rule?.factor), decisionPrice: args.price,
+      ...(profile === BASE_SIZING ? {} : { sizingProfile: profile }), ...(rule ? { sizeRule: { ...rule } } : {}) };
     const check = admission(args.equity, args.heldMargin, [...requests, reservation], args.feeRate);
     if (!check.pass) return { ...base, reason: 'shared_capital' };
     // The entire same-clock group is reserved before any later fill rejection.

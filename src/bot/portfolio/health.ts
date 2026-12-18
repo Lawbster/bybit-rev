@@ -68,7 +68,8 @@ export function portfolioHealth(root: string, now: number): {
       // Owner-local ladder size and R3 switch, as the running process loaded
       // them. A health file from before these fields existed means the defaults.
       || (h.mainBaseOverride ?? null) !== (c.mainBaseUsdt ?? null)
-      || effectiveR3Entry(h.r3EntryEnabled ?? undefined) !== effectiveR3Entry(c.r3EntryEnabled))
+      || effectiveR3Entry(h.r3EntryEnabled ?? undefined) !== effectiveR3Entry(c.r3EntryEnabled)
+      || (h.crsiBudgetLive === true) !== (c.crsiBudgetLive === true))
       alert('portfolio_config_restart_required', 'Portfolio process has not loaded the current configuration.', 'restart_required');
     if (h.pending?.some((p: { at?: number; resting?: boolean }) => !p.resting && (!Number.isFinite(p.at) || now - p.at! > 60000)))
       alert('portfolio_order_pending', 'Portfolio order still awaits terminal exchange receipts.', 'receipt_pending');

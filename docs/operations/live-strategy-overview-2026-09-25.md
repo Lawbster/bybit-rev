@@ -209,7 +209,7 @@ Blocks: R5 occupied, no slot/capital, pause or invalid/late data/execution evide
 
 ### CRSI
 
-**Shadow recorder, built locally, not deployed, off by default:** a research rule that would size this trade from the four daily closes before the signal (half size after exactly two higher closes, one and a half after none or one when a half is banked) can be recorded beside the real orders. It changes no order, size, signal or exit, and the study behind it says no promotion on current history. [Rule, switch and evidence](portfolio-live.md#december-18-crsi-four-day-sizing--shadow-only-built-locally-not-deployed).
+**Four-day sizing — built, not deployed (operator decision December 18):** once switched on, the size of this trade follows the four daily closes before the signal. Exactly two higher closes of four: **$4,333** (half), and one half is banked when it fills. None or one higher close with a half banked: **$13,000** (one and a half), spending it. Otherwise the normal **$8,667**. Total size across trades never exceeds the normal ticket per trade; a single trade can be one and a half times larger and loses that much more when wrong. Signal, timing, slot and the 12-hour exit are unchanged. If capital refuses the larger ticket the trade is refused, not shrunk. The backtest gain was about $4,200 in 2026 and $2,900 in 2025; the study behind it says the evidence does not yet qualify, and the operator chose to run it live and review it on two to four weeks of trades. [Rule, switches, cutover and evidence](portfolio-live.md#december-18-crsi-four-day-sizing--built-not-deployed).
 
 **Long · $8,666.67 / $6,666.67 · shared slot.** Buy the first recovery out of an extreme Connors RSI reading.
 
